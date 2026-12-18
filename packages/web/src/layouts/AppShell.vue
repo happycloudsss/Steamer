@@ -217,9 +217,9 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.shell { display: flex; height: 100%; min-width: 1024px; }
+.shell { display: flex; height: 100%; min-width: 1024px; overflow: hidden; }
 .sidebar {
-  width: var(--side-w); flex: 0 0 var(--side-w); height: 100%; background: var(--side); color: #C9D1E0;
+  width: var(--side-w); flex: 0 0 var(--side-w); height: 100%; min-height: 0; background: var(--side); color: #C9D1E0;
   display: flex; flex-direction: column; overflow: hidden;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 18px 16px 14px; }
@@ -229,7 +229,7 @@ onMounted(async () => {
 }
 .brand-name { font-size: 15px; font-weight: 700; color: #fff; letter-spacing: .3px; }
 .brand-sub { font-size: 10px; color: #8A94A8; margin-top: 1px; }
-.nav { flex: 1; overflow-y: auto; padding: 4px 10px; }
+.nav { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 10px; overscroll-behavior: contain; }
 .nav-group { margin-bottom: 10px; }
 .group-title { font-size: 10px; color: #6D7890; padding: 9px 8px 5px; letter-spacing: 1px; }
 .nav-item {
@@ -251,7 +251,7 @@ onMounted(async () => {
 .foot-dot.y { background: #F0A020; }
 .foot-dot.gray { background: #6B7280; }
 
-.main-col { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; }
+.main-col { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; height: 100%; }
 .topbar {
   height: 52px; flex: 0 0 52px; background: #fff; border-bottom: 1px solid var(--line);
   display: flex; align-items: center; justify-content: space-between; padding: 0 16px; gap: 12px;
@@ -286,6 +286,6 @@ onMounted(async () => {
 .updated-flash { color: #148049; background: #E7F7EE; padding: 1px 5px; border-radius: 4px; margin-left: 4px; }
 .gear { color: var(--t2); display: inline-flex; padding: 6px; border-radius: 6px; }
 .gear:hover { background: #F4F6FA; color: var(--t1); }
-.content { flex: 1; overflow: auto; padding: 18px 22px 40px; }
+.content { flex: 1; min-height: 0; overflow-y: auto; overflow-x: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 18px 22px 40px; }
 .snapshot-banner { background: #FFF4E3; color: #8A5200; border: 1px solid #FFE2B8; border-radius: 6px; padding: 7px 11px; font-size: 11.5px; margin-bottom: 12px; }
 </style>

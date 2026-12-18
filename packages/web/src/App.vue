@@ -23,7 +23,7 @@ const themeOverrides: GlobalThemeOverrides = {
 </script>
 
 <template>
-  <NConfigProvider :theme-overrides="themeOverrides">
+  <NConfigProvider abstract :theme-overrides="themeOverrides">
     <NMessageProvider>
       <router-view />
     </NMessageProvider>
