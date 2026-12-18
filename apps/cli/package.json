@@ -1,0 +1,13 @@
+{
+  "name": "@steamer/cli",
+  "version": "2.5.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "steamer": "./src/index.ts"
+  },
+  "dependencies": {
+    "@steamer/core": "*",
+    "@steamer/node": "*"
+  }
+}

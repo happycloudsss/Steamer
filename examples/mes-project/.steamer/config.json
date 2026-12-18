@@ -1,0 +1,20 @@
+{
+  "stack": {
+    "backend": "python",
+    "frontend": "vue3",
+    "componentLib": "naive-ui",
+    "scaffold": "none"
+  },
+  "theme": "light",
+  "cli": {
+    "bin": "zcode",
+    "mode": "yolo",
+    "outputFormat": "stream-json",
+    "packetAsFile": true,
+    "timeoutMs": 600000,
+    "argsTemplate": "--prompt {prompt} --cwd {cwd} --mode {mode} --output-format {outputFormat} --no-color [--resume {sessionId}]",
+    "resumeFlag": "--resume",
+    "sessionIdPath": "sessionId",
+    "adapter": "mock"
+  }
+}

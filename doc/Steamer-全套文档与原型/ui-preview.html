@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Steamer（蒸笼）· UI 预览原型</title>
+<style>
+:root{
+  --side:#1E2430; --canvas:#F7F8FA; --card:#fff; --line:#E5E8EF;
+  --blue:#2B7FFF; --green:#18A058; --orange:#F0A020; --red:#D03050;
+  --gray:#9CA3AF; --t1:#1F2329; --t2:#6B7280; --t3:#9CA3AF;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:"WenQuanYi Micro Hei","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  background:var(--canvas);color:var(--t1);font-size:13px;-webkit-font-smoothing:antialiased}
+.app{display:flex;height:100vh;min-height:720px}
+
+/* ---------- 侧栏 ---------- */
+.side{width:220px;flex:0 0 220px;background:var(--side);color:#fff;display:flex;flex-direction:column;padding:14px 10px 10px}
+.brand{display:flex;align-items:center;gap:9px;padding:6px 10px 18px;font-size:14px;font-weight:600;letter-spacing:.3px}
+.brand .logo{width:24px;height:24px;border-radius:6px;background:var(--blue);display:grid;place-items:center;font-size:13px;font-weight:700}
+.grp{margin:12px 10px 6px;font-size:11px;color:#7C889C;letter-spacing:1px}
+.item{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;border-radius:6px;cursor:pointer;color:#C9D2E0;user-select:none;transition:.12s}
+.item:hover{background:#2A3242;color:#fff}
+.item.on{background:var(--blue);color:#fff;font-weight:600}
+.item .ico{width:16px;text-align:center;font-size:14px;opacity:.9}
+.item .bd{margin-left:auto;background:#39445A;color:#DCE4F0;border-radius:9px;padding:1px 6px;font-size:10px;font-weight:600}
+.item.on .bd{background:rgba(255,255,255,.22);color:#fff}
+.side-foot{margin-top:auto;border-top:1px solid #313B4D;padding:10px 12px 2px;font-size:11px;color:#8B98AC;line-height:1.9}
+.side-foot b{color:#7FD8A4;font-weight:500}
+.side-foot .dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--green);margin-right:5px}
+
+/* ---------- 顶栏 ---------- */
+.main{flex:1;display:flex;flex-direction:column;min-width:0}
+.top{height:56px;flex:0 0 56px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px;padding:0 20px}
+.folder{display:flex;align-items:center;gap:7px;font-weight:600;font-size:13px;white-space:nowrap}
+.folder .fico{color:var(--blue)}
+.folder small{font-weight:400;color:var(--t3);font-size:11px}
+.btn{border:1px solid var(--line);background:#fff;border-radius:6px;padding:6px 10px;font-size:12px;cursor:pointer;color:var(--t2)}
+.btn:hover{border-color:var(--blue);color:var(--blue)}
+.seg{display:flex;border:1px solid var(--line);border-radius:6px;overflow:hidden}
+.seg span{padding:6px 10px;font-size:11px;color:var(--t2);cursor:pointer}
+.seg span.on{background:#EAF2FF;color:var(--blue);font-weight:600}
+.spacer{flex:1}
+.badge{display:flex;align-items:center;gap:6px;padding:5px 9px;border-radius:6px;font-size:11px;cursor:pointer;white-space:nowrap}
+.badge.stale{background:#FFF4E3;color:#B26A00}
+.badge.lint{background:#F2F4F8;color:var(--t2)}
+.badge.task{background:#EAF2FF;color:var(--blue)}
+.badge.ver{color:var(--t3);font-size:11px}
+.badge i{width:7px;height:7px;border-radius:50%;display:inline-block}
+.gear{font-size:16px;color:var(--t2);cursor:pointer}
+
+/* ---------- 内容 ---------- */
+.wrap{flex:1;overflow:auto;padding:20px 22px 28px}
+.phead{display:flex;align-items:baseline;gap:12px;margin-bottom:16px}
+.phead h1{font-size:19px;font-weight:650}
+.phead p{font-size:12px;color:var(--t2)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;box-shadow:0 1px 2px rgba(20,30,60,.04)}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+.stat{padding:14px 16px}
+.stat .lb{font-size:11px;color:var(--t2);margin-bottom:8px}
+.stat .vl{font-size:24px;font-weight:700;line-height:1}
+.stat .sub{font-size:10px;color:var(--t3);margin-top:7px}
+.stat .g{color:var(--green)} .stat .o{color:var(--orange)} .stat .b{color:var(--blue)}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) 256px;gap:14px}
+.pad{padding:14px 16px}
+.ctitle{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.ctitle b{font-size:14px}
+.ctitle small{color:var(--t3);font-size:11px;font-weight:400}
+
+/* ---------- 矩阵 ---------- */
+table{border-collapse:collapse;width:100%;font-size:11.5px;table-layout:fixed}
+th,td{padding:8px 6px;text-align:center;border-bottom:1px solid #F0F2F6}
+th.grp{background:#F4F7FC;color:var(--t2);font-weight:600;font-size:11px;letter-spacing:.4px;border-bottom:1px solid var(--line)}
+th.sub{background:#FAFBFD;color:var(--t3);font-weight:500;font-size:10.5px}
+td.name{text-align:left;font-weight:600;color:var(--t1);white-space:nowrap}
+td.name .own{display:inline-block;width:16px;height:16px;border-radius:50%;background:#DDE7F7;color:#4A6FA5;font-size:9px;text-align:center;line-height:16px;margin-right:6px;font-weight:600}
+.tag{display:inline-block;font-size:9px;padding:1px 5px;border-radius:4px;margin-right:3px;background:#F1F3F7;color:var(--t2)}
+.tag.wip{background:#FFF4E3;color:#B26A00}
+.tag.blk{background:#FDECEF;color:#B23850}
+.tag.dec{background:#EEE9FF;color:#6B4DC4}
+.d{display:inline-block;width:10px;height:10px;border-radius:50%}
+.d.ok{background:var(--green)} .d.par{background:var(--orange)}
+.d.no{background:var(--red)} .d.un{background:var(--gray)}
+.d.stale{background:var(--orange);box-shadow:inset -3px 0 0 #fff;transform:rotate(0deg)}
+.ring{display:inline-block;width:10px;height:10px;border-radius:50%;border:2.5px solid var(--orange);border-right-color:transparent}
+.bar{display:inline-block;width:10px;height:2.5px;border-radius:2px;background:var(--red);vertical-align:middle}
+.q{display:inline-block;width:10px;height:10px;border-radius:50%;border:1.5px dashed var(--gray)}
+.legend{display:flex;gap:14px;margin-top:12px;font-size:10.5px;color:var(--t2);flex-wrap:wrap}
+.legend span{display:flex;align-items:center;gap:5px}
+
+/* ---------- 待办 ---------- */
+.todo{padding:14px 16px}
+.todo .ti{display:flex;gap:8px;padding:9px 0;border-bottom:1px solid #F0F2F6;font-size:11.5px}
+.todo .ti:last-child{border:0}
+.todo .ti .k{flex:0 0 6px;height:6px;border-radius:50%;margin-top:5px}
+.todo .ti .tx{flex:1;line-height:1.5}
+.todo .ti .tx b{font-weight:600}
+.todo .ti .tx small{display:block;color:var(--t3);font-size:10px}
+.mini{border:1px solid var(--line);color:var(--blue);background:#fff;border-radius:5px;font-size:10px;padding:3px 7px;cursor:pointer;height:fit-content}
+
+/* ---------- 其它页通用 ---------- */
+.page{display:none} .page.on{display:block}
+.columns{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.columns.three{grid-template-columns:1.1fr 1fr 1fr}
+.row{display:flex;align-items:center;gap:9px;padding:9px 2px;border-bottom:1px solid #F0F2F6;font-size:11.5px}
+.row:last-child{border:0}
+.row .grow{flex:1}
+.chip{font-size:10px;padding:2px 7px;border-radius:4px;background:#F1F3F7;color:var(--t2)}
+.chip.r{background:#FDECEF;color:#B23850}.chip.y{background:#FFF4E3;color:#B26A00}
+.chip.g{background:#E7F7EE;color:#148049}.chip.b{background:#EAF2FF;color:var(--blue)}
+.chip.v{background:#EEE9FF;color:#6B4DC4}
+.muted{color:var(--t3);font-size:11px;line-height:1.7}
+.non-sim{background:#FFF4E3;color:#B26A00;border-radius:5px;padding:7px 10px;font-size:11px;font-weight:600;margin-bottom:12px}
+.zero{background:#E7F7EE;color:#148049;border-radius:5px;padding:7px 10px;font-size:11px;margin-top:12px}
+.field{display:flex;align-items:center;gap:8px;padding:8px 0;font-size:11.5px}
+.field label{width:88px;color:var(--t2);flex:0 0 88px}
+.fake{border:1px solid var(--line);border-radius:5px;padding:7px 9px;background:#FAFBFD;color:var(--t3);flex:1;font-size:11px}
+.primary{background:var(--blue);color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:12px;cursor:pointer}
+.graph{height:170px;border:1px dashed #D8DEE9;border-radius:6px;background:
+  linear-gradient(#EEF1F6 1px,transparent 1px) 0 0/22px 22px,
+  linear-gradient(90deg,#EEF1F6 1px,transparent 1px) 0 0/22px 22px,#FBFCFE;
+  position:relative}
+.node{position:absolute;border-radius:7px;padding:9px 13px;font-size:11px;font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08);background:#fff;border:1.5px solid var(--line)}
+.node.sel{border-color:var(--blue);box-shadow:0 0 0 3px rgba(43,127,255,.15);color:var(--blue)}
+.node.g{border-color:var(--green);color:#148049}.node.o{border-color:var(--orange);color:#B26A00}
+.slotseg{display:flex;gap:8px;margin-bottom:14px}
+.slotseg span{padding:7px 12px;border:1px solid var(--line);border-radius:6px;background:#fff;cursor:pointer;font-size:11.5px;color:var(--t2)}
+.slotseg span.on{background:var(--blue);border-color:var(--blue);color:#fff;font-weight:600}
+.draft{border:1px dashed #C9D2E0;border-radius:6px;padding:10px;margin-bottom:9px;font-size:11px}
+.draft .scr{display:inline-block;border:1px dashed var(--gray);border-radius:4px;padding:1px 6px;color:var(--t2);font-size:10px;margin-right:6px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ecard{border:1px solid var(--line);border-radius:7px;padding:12px;background:#fff}
+.ecard b{font-size:13px}.ecard .m{color:var(--t3);font-size:10.5px;margin-top:6px;line-height:1.7}
+
+/* ---------- 实体关系图 ---------- */
+.viewbar{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.ctxsel{border:1px solid var(--line);background:#fff;border-radius:6px;padding:7px 10px;font-size:11.5px;color:var(--t2)}
+.relgraph{height:300px;border:1px dashed #D8DEE9;border-radius:6px;background:
+  linear-gradient(#EEF1F6 1px,transparent 1px) 0 0/22px 22px,
+  linear-gradient(90deg,#EEF1F6 1px,transparent 1px) 0 0/22px 22px,#FBFCFE;position:relative}
+.enode{position:absolute;border-radius:7px;padding:8px 11px;font-size:11px;font-weight:600;background:#fff;border:1.5px solid var(--blue);box-shadow:0 1px 3px rgba(0,0,0,.08);cursor:pointer}
+.enode .ctx{display:block;font-size:9px;font-weight:400;color:var(--t3);margin-top:2px}
+.enode.hl{border-color:var(--orange);color:#B26A00}
+.edge{position:absolute;height:0;border-top:2px solid var(--blue);transform-origin:left center;opacity:.75}
+.edge.dash{border-top:2px dashed var(--green)}
+.edge.dot{border-top:2px dotted #6B4DC4}
+.elab{position:absolute;font-size:9px;color:var(--t2);background:#FBFCFE;padding:0 3px}
+.rellegend{display:flex;gap:16px;margin-top:10px;font-size:10.5px;color:var(--t2);flex-wrap:wrap}
+.rellegend i{display:inline-block;width:22px;border-top:2px solid var(--blue);vertical-align:middle;margin-right:5px}
+.rellegend i.dash{border-top:2px dashed var(--green)}.rellegend i.dot{border-top:2px dotted #6B4DC4}
+.ovcard{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:14px}
+.ov{padding:10px 12px}.ov .lb{font-size:10px;color:var(--t2);margin-bottom:5px}
+.ov .vl{font-size:14px;font-weight:650}
+
+.note{background:#F4F7FC;border-left:3px solid var(--blue);padding:10px 12px;border-radius:0 6px 6px 0;font-size:11.5px;color:var(--t2);line-height:1.7;margin-bottom:14px}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- 侧栏：8 项，与 nav.ts 逐字一致 -->
+  <aside class="side">
+    <div class="brand"><span class="logo">蒸</span> Steamer</div>
+    <div id="nav"></div>
+    <div class="side-foot">
+      <div><span class="dot"></span><b>git 状态正常</b> · 索引已同步</div>
+      <div>.steamer/sandbox/ 草稿 2 个 · 清理</div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <!-- 顶栏 -->
+    <header class="top">
+      <div class="folder"><span class="fico">📁</span> ~/dev/steamer-mes <small>项目根 = cwd</small></div>
+      <button class="btn">打开文件夹 ▾</button>
+      <div class="seg"><span class="on">实时工作区</span><span>构建期快照</span></div>
+      <div class="spacer"></div>
+      <div class="badge stale" onclick="go('progress')"><i style="background:var(--orange)"></i> 3 stale</div>
+      <div class="badge lint" onclick="go('lint')"><i style="background:var(--red)"></i>2 <i style="background:var(--orange)"></i>1 <i style="background:var(--green)"></i>5</div>
+      <div class="badge task" onclick="go('tasks')">▶ AI 任务运行中</div>
+      <div class="badge ver">索引 v12 · 已更新</div>
+      <span class="gear">⚙</span>
+    </header>
+
+    <div class="wrap">
+
+      <!-- ========== 1 进度看板 ========== -->
+      <section class="page on" id="p-progress">
+        <div class="phead"><h1>进度看板</h1><p>每个实体开发到哪了 · 数据来自 SQLite 索引（由 refresh 重建）</p></div>
+        <div class="cards">
+          <div class="card stat"><div class="lb">实体总数</div><div class="vl">6</div><div class="sub">3 条泳道 · 11 个段位</div></div>
+          <div class="card stat"><div class="lb">stale（规格改了代码没跟上）</div><div class="vl o">3</div><div class="sub">点击筛选待重放项</div></div>
+          <div class="card stat"><div class="lb">规格检查</div><div class="vl"><span class="g">5</span> <span style="color:var(--t3);font-size:14px">/</span> <span class="o">1</span> <span style="color:var(--t3);font-size:14px">/</span> <span style="color:var(--red)">2</span></div><div class="sub">建议 / 关注 / 错误</div></div>
+          <div class="card stat"><div class="lb">CLI 运行中</div><div class="vl b">1</div><div class="sub">replay-entity · Lot → Python</div></div>
+        </div>
+        <div class="layout">
+          <div class="card pad">
+            <div class="ctitle"><b>链路进度矩阵</b><small>总览 / 单实体钻取 / 待办聚合　·　筛选：全部 ▾　↻ 刷新</small></div>
+            <table>
+              <colgroup><col style="width:132px"><col style="width:48px"><col style="width:56px"><col style="width:64px"><col style="width:64px"><col style="width:52px"><col style="width:64px"><col style="width:64px"><col style="width:64px"><col style="width:66px"><col style="width:66px"><col style="width:66px"></colgroup>
+              <tr>
+                <th rowspan="2" style="text-align:left;color:var(--t3);font-weight:500">实体 / 负责人</th>
+                <th class="grp" colspan="5">后端</th><th class="grp" colspan="3">前端</th><th class="grp" colspan="3">架构</th>
+              </tr>
+              <tr>
+                <th class="sub">spec</th><th class="sub">伪代码</th><th class="sub">后端实现</th><th class="sub">契约测试</th><th class="sub">sync</th>
+                <th class="sub">ui-detail</th><th class="sub">前端实现</th><th class="sub">交互测试</th>
+                <th class="sub">arch-design</th><th class="sub">arch-impl</th><th class="sub">arch-check</th>
+              </tr>
+              <tbody id="matrix"></tbody>
+            </table>
+            <div class="legend">
+              <span><i class="d ok"></i> 完成 / 同步</span><span><i class="ring"></i> 进行中 / stale</span>
+              <span><i class="bar"></i> 未开始</span><span><i class="q"></i> unknown（信息不足）</span>
+              <span style="color:var(--t3)">点单元格 → 跳对应产物；点行 → 单实体钻取</span>
+            </div>
+          </div>
+          <div class="card todo">
+            <div class="ctitle"><b>今日待办</b><small>自动聚合</small></div>
+            <div class="ti"><i class="k" style="background:var(--orange)"></i><div class="tx"><b>Lot 后端实现 stale</b><small>spec 改于代码后，需重放</small></div><button class="mini">重放</button></div>
+            <div class="ti"><i class="k" style="background:var(--orange)"></i><div class="tx"><b>WorkOrder sync 变 stale</b><small>INV-WO-02 定稿引起</small></div><button class="mini">修订</button></div>
+            <div class="ti"><i class="k" style="background:var(--red)"></i><div class="tx"><b>Recipe 缺伪代码</b><small>链路停在 spec 段</small></div><button class="mini">生成</button></div>
+            <div class="ti"><i class="k" style="background:var(--red)"></i><div class="tx"><b>Carrier 契约测试红</b><small>completeness = partial</small></div><button class="mini">修订</button></div>
+            <div class="ti"><i class="k" style="background:var(--gray)"></i><div class="tx"><b>QTimePolicy 未知</b><small>棕地导入，无 @specHash</small></div><button class="mini">跑测试</button></div>
+            <div class="zero">✓ 索引由 refresh 重建 · 界面无编辑 manifest 入口</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 2 规格检查 ========== -->
+      <section class="page" id="p-lint">
+        <div class="phead"><h1>规格检查</h1><p>规格哪里打架、哪里缺东西 · 红=确定性规则失败，黄=关注，建议=语义判断</p></div>
+        <div class="columns three">
+          <div class="card pad"><div class="ctitle"><b>问题列表</b><small>8 条</small></div>
+            <div class="row"><span class="chip r">错误</span><div class="grow">R-ARCH-01 · 模块依赖成环</div><span class="chip">架构</span></div>
+            <div class="row"><span class="chip r">错误</span><div class="grow">R-LINK · bindsTo 断链</div><span class="chip">Lot</span></div>
+            <div class="row"><span class="chip y">关注</span><div class="grow">R-INV · INV-WO-02 张力未定稿</div><span class="chip">WorkOrder</span></div>
+            <div class="row"><span class="chip">建议</span><div class="grow">S-CONTRA-01 疑似矛盾 · 置信度 0.82</div><span class="chip">Recipe</span></div>
+            <div class="row"><span class="chip">建议</span><div class="grow">S-GAP-01 缺异常语义 · 置信度 0.71</div><span class="chip">Equipment</span></div>
+            <div class="note" style="margin-top:14px;margin-bottom:0">语义建议只挂「让 AI 修订」，不提供一键修复到确定性结果。可对单条问题追加人工备注（只追加，不改他人原话）。</div>
+          </div>
+          <div class="card pad"><div class="ctitle"><b>重放预检</b><small>Lot → Python</small></div>
+            <div class="muted" style="margin-bottom:6px">后端缺口</div>
+            <div class="row"><span class="chip g">✓</span> spec + bindsTo detail</div>
+            <div class="row"><span class="chip y">缺</span> 事务边界 detail</div>
+            <div class="row"><span class="chip y">缺</span> 并发重试 detail</div>
+            <div class="muted" style="margin:12px 0 6px">前端缺口</div>
+            <div class="row"><span class="chip g">✓</span> ui-detail 交互语义层</div>
+            <div class="row"><span class="chip y">缺</span> 交互测试</div>
+            <div class="muted" style="margin:12px 0 6px">架构缺口</div>
+            <div class="row"><span class="chip g">✓</span> 模块边界 / txBoundary</div>
+            <button class="primary" style="margin-top:14px;width:100%">Lot → Python 重放</button>
+          </div>
+          <div class="card pad"><div class="ctitle"><b>检查口径</b></div>
+            <div class="muted">14 条确定性规则由代码判定，结论稳定可复现；语义一致性才交给大模型，输出「疑似问题 + 理由 + 置信度」，由人拍板。</div>
+            <div class="row" style="margin-top:12px"><div class="grow">R-COV-02 前端 UI detail 缺口</div><span class="chip g">已启用</span></div>
+            <div class="row"><div class="grow">R-ARCH-01~04 架构规则</div><span class="chip g">已启用</span></div>
+            <div class="row"><div class="grow">R-SYNC specHash 比对</div><span class="chip g">已启用</span></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 3 AI 任务 ========== -->
+      <section class="page" id="p-tasks">
+        <div class="phead"><h1>AI 任务</h1><p>正在跑/跑过的 agent 任务 · 工作台只封装上下文与意图，命令行调外部 CLI</p></div>
+        <div class="columns">
+          <div class="card pad"><div class="ctitle"><b>当前任务</b><span class="chip b">新会话</span></div>
+            <div class="row"><span class="chip b">replay-entity</span><div class="grow">Lot → Python</div></div>
+            <div class="row"><div class="grow">上下文包文件清单（L7 精确选片）</div><span class="chip">6 个文件</span></div>
+            <div class="muted" style="padding:6px 0">specs/Lot.spec.md · details/route-walker · details/current-step-projection · details/event-payload-source · details/qtime-semantics · architecture/tx-boundary</div>
+            <div class="row"><div class="grow">输入 token</div><b>3.8K</b></div>
+            <div class="row"><div class="grow">进度</div><span class="chip b">40%</span></div>
+            <div style="height:6px;background:#EEF1F6;border-radius:4px;margin:8px 0 14px"><div style="width:40%;height:6px;background:var(--blue);border-radius:4px"></div></div>
+            <div style="display:flex;gap:8px"><button class="btn">重新运行</button><button class="btn">让 AI 修订</button><button class="btn">重置对话</button></div>
+          </div>
+          <div class="card pad"><div class="ctitle"><b>实时日志</b><small>SSE · stream-json</small></div>
+            <div style="background:#1E2430;border-radius:6px;padding:12px;color:#C9D2E0;font-family:monospace;font-size:11px;line-height:1.9">
+              $ zcode --prompt @packet.md --cwd ~/dev/steamer-mes<br>
+              <span style="color:#7FD8A4">✓</span> session 新开 · sessionId=ses_8f21<br>
+              <span style="color:#7FD8A4">✓</span> 读取 Lot.spec.md<br>
+              <span style="color:#7FD8A4">✓</span> 读取 5 份 detail<br>
+              · 生成 src/python/lot.py ...<br>
+              · 写入 @specHash ...<br>
+              <span style="color:#F0A020">▶</span> 等待 refresh 重建索引
+            </div>
+            <div class="note" style="margin-top:14px;margin-bottom:0">任务完成后：写源码内 @specHash → 触发 refresh → SSE 广播 index.updated → 顶栏版本变化、看板自动刷新。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 4 实体 ========== -->
+      <section class="page" id="p-entities">
+        <div class="phead"><h1>实体</h1><p>系统里有哪些业务实体、彼此怎么关联 · 点卡片/节点进详情</p></div>
+        <div class="viewbar">
+          <div class="slotseg" style="margin:0"><span class="on" id="vList" onclick="entView('list')">列表</span><span id="vRel" onclick="entView('rel')">关系图</span></div>
+          <select class="ctxsel" id="ctxSel" onchange="filterCtx(this.value)">
+            <option value="all">全部上下文</option><option>派工</option><option>批次</option><option>设备</option><option>质量</option>
+          </select>
+          <span class="muted" id="ctxHint" style="margin-left:4px">上下文切换仅过滤视图，不触发 refresh、不改变上下文包选片</span>
+        </div>
+        <div id="entList"><div class="grid2" style="grid-template-columns:repeat(3,1fr)" id="entityCards"></div></div>
+        <div id="entRel" style="display:none">
+          <div class="card pad"><div class="ctitle"><b>实体关系图</b><small>只读视图 · 数据由 refresh 从 spec/detail 派生 · 点节点进详情</small></div>
+            <div class="relgraph" id="relGraph"></div>
+            <div class="rellegend">
+              <span><i></i>逻辑外键</span><span><i class="dash"></i>聚合引用</span><span><i class="dot"></i>bindsTo 共绑定</span>
+              <span style="color:var(--t3)">与「架构设计」的模块依赖图互补：那张是上下文之间怎么依赖，这张是实体之间怎么关联</span>
+            </div>
+          </div>
+        </div>
+        <div class="card pad" style="margin-top:14px">
+          <div class="ctitle"><b>实体详情 · Lot</b><small>第一屏：概览卡　→　下方：详细设计区（6 标签页）</small></div>
+          <div class="ovcard">
+            <div class="card ov"><div class="lb">所属上下文</div><div class="vl">批次 <span class="chip b">@alice</span></div></div>
+            <div class="card ov"><div class="lb">后端 / 前端 / 架构</div><div class="vl"><i class="d stale"></i> <i class="ring"></i> <i class="d ok"></i></div></div>
+            <div class="card ov"><div class="lb">sync</div><div class="vl" style="color:var(--orange)">stale</div></div>
+            <div class="card ov"><div class="lb">关联 detail</div><div class="vl">5 条</div></div>
+          </div>
+          <div class="note" style="margin-bottom:14px">最近 stale 原因：spec 改于 impl 之后　·　备注 tags <span class="tag wip">wip</span><span class="tag dec">decision-pending</span>　·　<b>不做第三级设计页</b>，页内「概览 → 详细设计」即可</div>
+          <div class="muted" style="margin-bottom:10px">详细设计区：规格 / 状态机 / 设计细节 / 伪代码 / 实现 / 界面设计</div>
+          <div class="columns">
+            <div><div class="muted" style="margin-bottom:8px">左：结构化属性表与状态转移表（来自 SQLite 视图）</div>
+              <div class="row"><div class="grow">lotId · string</div><span class="chip">主键</span></div>
+              <div class="row"><div class="grow">currentStep · int</div><span class="chip v">投影</span></div>
+              <div class="row"><div class="grow">Idle → Processing</div><span class="chip g">BeginStep</span></div>
+              <div class="row"><div class="grow">Processing → OnHold</div><span class="chip y">FailInspection</span></div>
+            </div>
+            <div><div class="muted" style="margin-bottom:8px">右：md 原文高亮（按需读文件，只读）</div>
+              <div style="background:#1E2430;border-radius:6px;padding:12px;color:#C9D2E0;font-family:monospace;font-size:11px;line-height:1.8">
+                # Lot<br><span style="color:#7FD8A4">## States</span> Idle · Processing · OnHold<br><span style="color:#7FD8A4">## Transitions</span><br>BeginStep: Idle → Processing<br><span style="color:#F0A020">guard: !held</span>
+              </div>
+              <div class="note" style="margin-top:12px;margin-bottom:0">所有编辑动作收敛到「确认写入 md」弹窗：绿增/红删 diff + 级联影响提示（"此改动将使 2 个实体 sync 变 stale"）。网站不直写 md。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 5 设计细节 ========== -->
+      <section class="page" id="p-details">
+        <div class="phead"><h1>设计细节</h1><p>规则为什么这么定、界面怎么设计 · 标签切换：behavior / ui（预留 integration）</p></div>
+        <div class="slotseg"><span class="on">behavior</span><span>ui</span><span>integration（预留）</span></div>
+        <div class="card pad">
+          <div class="ctitle"><b>detail 列表</b><small>点条目看正文 +「让 AI 修订」</small></div>
+          <div class="row"><span class="chip b">behavior</span><div class="grow">event-payload-source · 清空绑定前先取 lotId</div><span class="chip">Lot</span><span class="chip g">定稿</span></div>
+          <div class="row"><span class="chip b">behavior</span><div class="grow">route-walker · 推进算法与重入计数</div><span class="chip">Lot</span><span class="chip g">定稿</span></div>
+          <div class="row"><span class="chip b">behavior</span><div class="grow">qtime-semantics · tick() 周期扫描与时钟回拨</div><span class="chip">QTimePolicy</span><span class="chip g">定稿</span></div>
+          <div class="row"><span class="chip b">behavior</span><div class="grow">work-order-completion · INV-WO-02 规格张力</div><span class="chip">WorkOrder</span><span class="chip y">待定稿</span></div>
+          <div class="row"><span class="chip v">ui</span><div class="grow">lot-form · 字段→控件 / 状态语义色</div><span class="chip">Lot</span><span class="chip g">定稿</span></div>
+          <div class="note" style="margin-top:14px;margin-bottom:0">正文保留「为什么」论证；每条带 bindsTo、discoveredDuring、status。UI detail 分「交互语义层（可重放）」与「呈现层（框架相关）」两栏。</div>
+        </div>
+      </section>
+
+      <!-- ========== 6 架构设计 ========== -->
+      <section class="page" id="p-architecture">
+        <div class="phead"><h1>架构设计</h1><p>模块怎么划分、怎么交互、决策记录 · 跨实体的结构决策，实体之上的一层</p></div>
+        <div class="card pad" style="margin-bottom:14px">
+          <div class="ctitle"><b>模块依赖图</b><span class="chip g">R-ARCH-01 环检测通过</span></div>
+          <div class="graph">
+            <div class="node sel" style="left:8%;top:38%">派工模块</div>
+            <div class="node g" style="left:38%;top:16%">批次模块</div>
+            <div class="node g" style="left:38%;top:62%">设备模块</div>
+            <div class="node o" style="left:72%;top:38%">质量模块</div>
+            <div style="position:absolute;left:24%;top:44%;font-size:10px;color:var(--t2)">──▶</div>
+            <div style="position:absolute;left:24%;top:70%;font-size:10px;color:var(--t2)">──▶</div>
+            <div style="position:absolute;left:58%;top:32%;font-size:10px;color:var(--t2)">──▶</div>
+          </div>
+        </div>
+        <div class="card pad">
+          <div class="ctitle"><b>ADR 架构决策记录</b><small>为什么这么定</small></div>
+          <div class="row"><span class="chip b">ADR-003</span><div class="grow">事件日志与状态变更同事务（transactional outbox）</div><span class="chip g">已定稿</span></div>
+          <div class="row"><span class="chip b">ADR-004</span><div class="grow">Lot 改 Equipment 走应用层编排，跨聚合不做对象持有</div><span class="chip g">已定稿</span></div>
+          <div class="row"><span class="chip b">ADR-007</span><div class="grow">单机 SQLite 部署拓扑；乐观锁冲突由应用层重试</div><span class="chip y">待定稿</span></div>
+        </div>
+      </section>
+
+      <!-- ========== 7 设计预览 ========== -->
+      <section class="page" id="p-sandbox">
+        <div class="phead"><h1>设计预览</h1><p>用假数据试看效果，不改动项目 · 前端预览/辅助设计手段，非仿真、不进验收链</p></div>
+        <div class="slotseg"><span class="on">能力预览器</span><span>状态机模拟器</span><span>算法演算器 ⚠</span><span>并发冲突演示器 ⚠</span></div>
+        <div class="columns" style="grid-template-columns:1.2fr 1fr 0.9fr">
+          <div class="card pad"><div class="ctitle"><b>声明式渲染结果</b><small>假数据横幅：不落盘</small></div>
+            <div class="field"><label>机台类型</label><div class="fake">LITHO（光刻机）▾</div></div>
+            <div class="field"><label>能力集</label><div class="fake">曝光 / 对准 / 量测</div></div>
+            <div class="field"><label>可配参数</label><div class="fake">剂量、焦距、层索引</div></div>
+            <div class="field"><label>状态语义色</label><span class="chip g">Productive</span><span class="chip y">Standby</span><span class="chip r">Down</span></div>
+            <div class="non-sim" style="margin-top:14px;margin-bottom:0">规格数据渲染依据：SQLite 结构化视图 + UI detail 交互语义层；不执行产物业务代码。</div>
+          </div>
+          <div class="card pad"><div class="ctitle"><b>AI 生成草稿</b><span class="chip b">+ 生成预览</span></div>
+            <div class="draft"><span class="scr">scratch 临时草稿</span> 12-16 14:22<div class="muted" style="margin-top:6px">机台参数动效预览 · iframe 隔离</div><button class="mini" style="margin-top:8px">预览</button> <button class="mini">删除</button></div>
+            <div class="draft"><span class="scr">scratch 临时草稿</span> 12-16 11:05<div class="muted" style="margin-top:6px">并发时序故事板</div><button class="mini" style="margin-top:8px">预览</button> <button class="mini">删除</button></div>
+            <div class="non-sim" style="margin-top:12px">视觉示意，非仿真</div>
+            <div class="muted">草稿存 .steamer/sandbox/（gitignore），iframe 不给 allow-same-origin，规格数据由 postMessage 喂入。</div>
+          </div>
+          <div class="card pad"><div class="ctitle"><b>沉淀</b></div>
+            <div class="muted">预览满意后，把可重放的交互语义走 revise-detail 写回 UI detail；框架相关的呈现实现作为目标前端页面起点。</div>
+            <button class="primary" style="margin-top:14px;width:100%">沉淀到 UI detail</button>
+            <div class="zero">✓ 零写入 · specs/ 无变更</div>
+            <div class="muted" style="margin-top:10px">查看 git status ↗</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== 8 设置 ========== -->
+      <section class="page" id="p-settings">
+        <div class="phead"><h1>设置</h1><p>技术栈、组件库、CLI 配置 · 写入 .steamer/config.json（此文件进 git）</p></div>
+        <div class="columns">
+          <div class="card pad">
+            <div class="ctitle"><b>项目配置</b></div>
+            <div class="field"><label>目标技术栈</label><div class="fake">Node LTS · Python 3.12（微服务）▾</div></div>
+            <div class="field"><label>前端组件库</label><div class="fake">Vue3 + Naive UI ▾</div></div>
+            <div class="field"><label>脚手架</label><div class="fake">已有（棕地导入）</div></div>
+            <div class="field"><label>CLI 命令模板</label><div class="fake">zcode --prompt --cwd --output-format stream-json</div></div>
+            <div class="field"><label>会话恢复</label><div class="fake">--resume &lt;id&gt;（显式，不用 --continue）</div></div>
+            <button class="primary" style="margin-top:14px">保存配置</button>
+          </div>
+          <div class="card pad">
+            <div class="ctitle"><b>双入口提示</b></div>
+            <div class="note">本项目文件夹也可直接在终端用 <b>zcode</b> 打开操作。工作台与 zcode 对等操作同一份文件，cwd = 项目根，视角一致。</div>
+            <div class="muted">工作台是单项目、随代码置于项目文件夹的辅助工具；全局只保存「最近打开的文件夹」列表。</div>
+            <div class="row" style="margin-top:12px"><div class="grow">数据源</div><span class="chip b">实时工作区</span></div>
+            <div class="row"><div class="grow">索引</div><span class="chip g">由 refresh 重建</span></div>
+            <div class="row"><div class="grow">协作</div><span class="chip">git 异步，预留</span></div>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<script>
+const NAV=[
+ {label:'进度看板',path:'progress',group:'概览',icon:'▦'},
+ {label:'规格检查',path:'lint',group:'概览',icon:'◈',badge:'2'},
+ {label:'AI 任务',path:'tasks',group:'概览',icon:'⌘',badge:'1'},
+ {label:'实体',path:'entities',group:'规格资产',icon:'▤'},
+ {label:'设计细节',path:'details',group:'规格资产',icon:'▣'},
+ {label:'架构设计',path:'architecture',group:'规格资产',icon:'⬡'},
+ {label:'设计预览',path:'sandbox',group:'设计辅助',icon:'◎'},
+ {label:'设置',path:'settings',group:'系统',icon:'⚙'},
+];
+const GROUPS=['概览','规格资产','设计辅助','系统'];
+let html='';
+for(const g of GROUPS){
+  html+=`<div class="grp">${g}</div>`;
+  for(const n of NAV.filter(x=>x.group===g))
+    html+=`<div class="item ${n.path==='progress'?'on':''}" data-k="${n.path}" onclick="go('${n.path}')"><span class="ico">${n.icon}</span>${n.label}${n.badge?`<span class="bd">${n.badge}</span>`:''}</div>`;
+}
+document.getElementById('nav').innerHTML=html;
+function go(k){
+  document.querySelectorAll('.item').forEach(e=>e.classList.toggle('on',e.dataset.k===k));
+  document.querySelectorAll('.page').forEach(e=>e.classList.toggle('on',e.id==='p-'+k));
+  document.querySelector('.wrap').scrollTop=0;
+}
+// 矩阵数据：ok/par/stale/no/un
+const M=[
+ ['Lot','@alice',['wip','dec'], ['ok','ok','stale','ok','stale','ok','par','no','ok','ok','ok']],
+ ['Equipment','@bob',[],            ['ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok']],
+ ['Recipe','@alice',['blk'],        ['ok','no','no','no','un','no','no','no','ok','no','no']],
+ ['WorkOrder','@bob',['wip'],       ['ok','ok','par','ok','stale','ok','par','no','ok','par','ok']],
+ ['Carrier','@alice',[],            ['ok','ok','ok','no','ok','un','un','un','ok','no','un']],
+ ['QTimePolicy','@carol',['dec'],   ['ok','un','un','un','un','un','un','un','ok','no','un']],
+];
+const C={ok:'<i class="d ok"></i>',par:'<i class="ring"></i>',stale:'<i class="d stale"></i>',no:'<i class="bar"></i>',un:'<i class="q"></i>'};
+document.getElementById('matrix').innerHTML=M.map(r=>{
+  const tags=r[2].map(t=>`<span class="tag ${t}">${{wip:'wip',blk:'blocked',dec:'decision-pending'}[t]}</span>`).join('');
+  return `<tr><td class="name"><span class="own">${r[1][1].toUpperCase()}</span>${r[0]}<br><span style="font-weight:400;margin-left:22px">${tags}</span></td>${r[3].map(s=>`<td>${C[s]}</td>`).join('')}</tr>`;
+}).join('');
+// 实体卡片
+const E=[['Lot','后端 stale · 前端 partial','wip'],['Equipment','全链路完成','ok'],['Recipe','停在 spec 段','no'],['WorkOrder','规格张力待定稿','wip'],['Carrier','契约测试红','no'],['QTimePolicy','棕地导入 unknown','un']];
+document.getElementById('entityCards').innerHTML=E.map(e=>
+ `<div class="ecard" data-n="${e[0]}"><b>${e[0]}</b> <span class="chip ${{wip:'y',ok:'g',no:'r',un:''}[e[2]]}">${{wip:'进行中',ok:'完成',no:'未开始',un:'unknown'}[e[2]]}</span><div class="m">${e[1]}<br>owner · 备注 tags · 点击查看 6 个标签页</div></div>`).join('');
+
+// ===== 实体页：列表 ↔ 关系图，上下文仅做视图过滤 =====
+function entView(v){
+  document.getElementById('entList').style.display = v==='list'?'':'none';
+  document.getElementById('entRel').style.display  = v==='rel'?'':'none';
+  document.getElementById('vList').classList.toggle('on',v==='list');
+  document.getElementById('vRel').classList.toggle('on',v==='rel');
+  if(v==='rel') drawRel(document.getElementById('ctxSel').value);
+}
+const EN=[
+ {n:'Lot',c:'批次',x:8,y:34,stale:true},{n:'WorkOrder',c:'派工',x:34,y:8},
+ {n:'Equipment',c:'设备',x:34,y:66},{n:'Recipe',c:'批次',x:66,y:30},
+ {n:'Carrier',c:'设备',x:66,y:70},{n:'QTimePolicy',c:'质量',x:88,y:48},
+];
+const EDGES=[
+ ['WorkOrder','Lot','','逻辑外键'],['Lot','Equipment','dash','聚合引用'],
+ ['Lot','Recipe','','逻辑外键'],['Lot','Carrier','dash','聚合引用'],
+ ['Recipe','QTimePolicy','dot','bindsTo'],['Equipment','Carrier','','逻辑外键'],
+];
+function drawRel(ctx){
+  const g=document.getElementById('relGraph');
+  const vis=EN.filter(e=>ctx==='all'||e.c===ctx);
+  const pos=Object.fromEntries(EN.map(e=>[e.n,{x:e.x,y:e.y}]));
+  let h='';
+  for(const [a,b,cls,lab] of EDGES){
+    if(!vis.find(e=>e.n===a)||!vis.find(e=>e.n===b)) continue;
+    const p=pos[a],q=pos[b];
+    const dx=(q.x-p.x)*8.9, dy=(q.y-p.y)*2.9;
+    const len=Math.sqrt(dx*dx+dy*dy), ang=Math.atan2(dy,dx)*180/Math.PI;
+    h+=`<div class="edge ${cls}" style="left:${p.x+5}%;top:${p.y+7}%;width:${len}px;transform:rotate(${ang}deg)"></div>`;
+    h+=`<div class="elab" style="left:${(p.x+q.x)/2}%;top:${(p.y+q.y)/2+4}%">${lab}</div>`;
+  }
+  for(const e of vis)
+    h+=`<div class="enode ${e.stale?'hl':''}" style="left:${e.x}%;top:${e.y}%" onclick="alert('进入 /entity/${e.n}')">${e.n}<span class="ctx">${e.c}${e.stale?' · stale':''}</span></div>`;
+  g.innerHTML=h||'<div class="muted" style="padding:20px">此上下文暂无实体</div>';
+  document.getElementById('ctxHint').textContent = ctx==='all'
+    ? '上下文切换仅过滤视图，不触发 refresh、不改变上下文包选片'
+    : `已过滤：${ctx} 上下文（${vis.length} 个实体）· 仅视图过滤，不写库`;
+}
+function filterCtx(v){
+  // 仅视图过滤：列表视图按上下文筛卡片；关系图重绘
+  const vis=EN.filter(e=>v==='all'||e.c===v);
+  document.querySelectorAll('#entityCards .ecard').forEach(c=>{
+    c.style.display = v==='all'||vis.some(e=>e.n===c.dataset.n) ? '' : 'none';
+  });
+  if(document.getElementById('entRel').style.display!=='none') drawRel(v);
+}
+
+// 标签页/分段控制器点击态
+document.querySelectorAll('.slotseg').forEach(seg=>seg.querySelectorAll('span').forEach(s=>s.onclick=()=>{
+  seg.querySelectorAll('span').forEach(x=>x.classList.remove('on')); s.classList.add('on');
+}));
+</script>
+</body>
+</html>

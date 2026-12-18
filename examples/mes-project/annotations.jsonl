@@ -1,0 +1,1 @@
+{"id":"ann-lot-wip","target":{"type":"entity","ref":"Lot"},"body":"批次查询与并发语义已定稿，事务边界 detail 尚未补齐（wip）。","author":"alice","createdAt":"2026-01-12T08:00:00.000Z","tags":["wip"],"pinned":false}

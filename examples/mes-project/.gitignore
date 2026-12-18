@@ -1,0 +1,10 @@
+.steamer/index.db
+.steamer/index.db-*
+.steamer/sessions.db
+.steamer/sessions.db-*
+.steamer/manifest/
+.steamer/sandbox/
+.steamer/.refresh.lock
+.steamer/.agent-write.lock
+.steamer/annotations/
+node_modules/

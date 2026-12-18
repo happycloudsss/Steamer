@@ -1,0 +1,119 @@
+import type { ArchRecord, EntityProgress, Manifest } from '@steamer/core';
+
+export type Intent =
+  | 'revise-detail' | 'gen-pseudo' | 'gen-impl'
+  | 'replay-entity' | 'resolve-tension' | 'chat'
+  | 'lint-semantic' | 'gen-preview' | 'lint-fix';
+
+export const TASK_INTENTS: Intent[] = [
+  'replay-entity', 'gen-impl', 'gen-pseudo', 'revise-detail', 'resolve-tension',
+  'lint-semantic', 'gen-preview',
+];
+
+export const ALL_INTENTS: Intent[] = [
+  ...TASK_INTENTS, 'chat', 'lint-fix',
+];
+
+export function isIntent(s: string): s is Intent {
+  return (ALL_INTENTS as string[]).includes(s);
+}
+
+export interface ContextTarget {
+  entity?: string;
+  stack?: string;
+  detail?: string;
+  path?: string;
+  effectWish?: string;
+}
+
+export interface DetailSlice {
+  name: string;
+  kind: 'behavior' | 'ui' | (string & {});
+  level: 'summary' | 'full';
+  content: string;
+  layer?: 'interaction' | 'presentation';
+  path?: string;
+}
+
+export interface ContextPacket {
+  intent: Intent;
+  target: ContextTarget;
+  systemHead: string;
+  context: {
+    spec?: string;
+    specPath?: string;
+    details?: DetailSlice[];
+    preflight?: {
+      backendGaps: string[];
+      frontendGaps: string[];
+      archGaps?: string[];
+      tensions: { rule: string; note: string }[];
+    };
+    contracts?: string;
+    stackProfile?: string;
+    architecture?: {
+      modules?: { name: string; owns: string[]; dependsOn: string[] }[];
+      crossAggregate?: { from: string; to: string; txBoundary?: string; adr?: string }[];
+      adr?: { id: string; title: string; level: 'full' | 'summary' }[];
+    };
+    annotations?: { target: string; tags: string[]; text: string }[];
+    effectWish?: string;
+  };
+  constraints: string;
+  outputExpected: string[];
+  budget: { filesIncluded: string[]; estimatedTokens: number; level: 'full' | 'summary' };
+}
+
+export interface SessionHandle {
+  agentSessionId: string;
+}
+
+export interface InvokeOpts {
+  cwd: string;
+  session?: SessionHandle;
+  outputFormat?: 'stream-json' | 'text' | 'json';
+  onChunk?: (chunk: string) => void;
+  onLog?: (line: string) => void;
+}
+
+export interface CliResult {
+  ok: boolean;
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  changedFiles: string[];
+  sessionId?: string;
+  usage?: { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number };
+  durationMs: number;
+  error?: string;
+}
+
+export type SessionKind = 'task' | 'chat';
+export type SessionStatus = 'running' | 'done' | 'failed';
+
+export interface SessionRow {
+  id: string;
+  project_id: string;
+  agent_session_id?: string;
+  kind: SessionKind;
+  intent: Intent;
+  entity_name?: string;
+  status: SessionStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskView extends SessionRow {
+  files_included?: string[];
+  estimated_tokens?: number;
+  input_tokens?: number;
+  output_tokens?: number;
+  cache_read_tokens?: number;
+  duration_ms?: number;
+  ok?: number;
+  budget_level?: string;
+  logs?: string[];
+  isNewSession?: boolean;
+}
+
+export type { ArchRecord, EntityProgress, Manifest };

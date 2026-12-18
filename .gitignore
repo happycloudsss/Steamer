@@ -1,0 +1,29 @@
+node_modules/
+dist/
+.tools/
+.trae/
+
+# Steamer 机械层（本地派生/运行时）
+.steamer/index.db
+.steamer/index.db-*
+.steamer/sessions.db
+.steamer/sessions.db-*
+.steamer/manifest/
+.steamer/shards/
+.steamer/sandbox/
+.steamer/*.lock
+.steamer/.refresh.lock
+.steamer/.agent-write.lock
+.steamer/annotations/
+.steamer/annotations.jsonl
+
+# examples 的运行时派生
+examples/*/.steamer/index.db*
+examples/*/.steamer/sessions.db*
+examples/*/.steamer/manifest/
+examples/*/.steamer/sandbox/
+examples/*/.steamer/*.lock
+examples/*/.steamer/annotations/
+examples/*/.steamer/annotations.jsonl
+.tmp/
+.tmp-test-*/

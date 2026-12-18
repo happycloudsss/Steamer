@@ -1,0 +1,12 @@
+{
+  "name": "@steamer/server",
+  "version": "2.5.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@hono/node-server": "^1.13.7",
+    "@steamer/core": "*",
+    "@steamer/node": "*",
+    "hono": "^4.6.14"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "@steamer/node",
+  "version": "2.5.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*"
+  },
+  "dependencies": {
+    "@steamer/core": "*"
+  }
+}
