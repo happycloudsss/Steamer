@@ -11,14 +11,26 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ (e: 'update:show', v: boolean): void; (e: 'confirm'): void }>();
 
+function localizeDiffHtml(html: string): string {
+  return html
+    .replace(/Files changed \((\d+)\)/g, '变更文件（$1）')
+    .replace(/>CHANGED</g, '>已修改<')
+    .replace(/>MODIFIED</g, '>已修改<')
+    .replace(/>ADDED</g, '>新增<')
+    .replace(/>DELETED</g, '>已删除<')
+    .replace(/>RENAMED</g, '>已重命名<')
+    .replace(/>COPIED</g, '>已复制<');
+}
+
 const renderedDiff = computed(() => {
   if (!props.preview?.diff) return '';
   try {
-    return diff2html(props.preview.diff, 'line-by-line', {
+    const html = diff2html(props.preview.diff, 'line-by-line', {
       drawFileList: false,
       matching: 'lines',
       outputFormat: 'line-by-line',
     });
+    return localizeDiffHtml(html);
   } catch {
     return '';
   }

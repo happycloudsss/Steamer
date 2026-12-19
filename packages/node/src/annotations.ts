@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import type { Annotation } from '@steamer/core';
 
@@ -14,10 +14,6 @@ function parseLines(text: string, out: Annotation[]): void {
       if (obj && obj.id) out.push(obj);
     } catch { /* ignore malformed line */ }
   }
-}
-
-function sanitize(s: string): string {
-  return s.replace(/[^\w.-]/g, '_');
 }
 
 /** 读取：根 annotations.jsonl + .steamer/annotations.jsonl + .steamer/annotations/*.jsonl */
@@ -43,16 +39,10 @@ export function loadAnnotations(root: string): Annotation[] {
   return [...map.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-/** 追加式：只 append 一行，绝不整体改写；refresh 不触碰本文件 */
+/** 追加式：统一写入根目录 annotations.jsonl（可提交、可协作）；refresh 不触碰本文件 */
 export function addAnnotation(root: string, a: Omit<Annotation, 'id' | 'createdAt'>): Annotation {
   const rec: Annotation = { ...a, id: randomUUID(), createdAt: new Date().toISOString() };
   const line = JSON.stringify(rec) + '\n';
-  if (a.author) {
-    const d = `${root}/${DIR}`;
-    if (!existsSync(d)) mkdirSync(d, { recursive: true });
-    appendFileSync(`${d}/${sanitize(a.author)}.jsonl`, line, 'utf8');
-  } else {
-    appendFileSync(`${root}/${MAIN}`, line, 'utf8');
-  }
+  appendFileSync(`${root}/${MAIN}`, line, 'utf8');
   return rec;
 }

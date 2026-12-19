@@ -2,7 +2,7 @@ import type { LintContext, LintIssue } from '../types.js';
 import { DETERMINISTIC_RULES, RUNTIME_KINDS } from './rules.js';
 import { runSemanticLint } from './semantic.js';
 
-export { DETERMINISTIC_RULES, RUNTIME_KINDS, extractCrossAggregateRefs } from './rules.js';
+export { DETERMINISTIC_RULES, RUNTIME_KINDS, extractCrossAggregateRefs, R_DUP_02, R_LINK_02, R_PARSE_01 } from './rules.js';
 export { runSemanticLint } from './semantic.js';
 
 export const RULES = DETERMINISTIC_RULES;

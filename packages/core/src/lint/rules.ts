@@ -1,5 +1,7 @@
 import type { LintContext, LintIssue, LintRule, ParsedSpec, SyncLintRule } from '../types.js';
 import { findCycles } from '../graph.js';
+import { sectionTitleHasDomainKeyword, sectionTitleKind, type SectionKey } from '../parse.js';
+import { splitFrontmatter } from '../yaml.js';
 
 const KEYWORDS = new Set([
   'and', 'or', 'not', 'in', 'true', 'false', 'null', 'undefined', 'len', 'sum', 'min', 'max', 'abs',
@@ -7,15 +9,18 @@ const KEYWORDS = new Set([
 ]);
 
 function extractFieldRefs(expr: string): string[] {
+  // 去掉字符串字面量、数字字面量，再提取标识符；点路径只校验根标识符
+  const cleaned = expr
+    .replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, ' ')
+    .replace(/\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g, ' ');
   const out: string[] = [];
-  const re = /[A-Za-z_][A-Za-z0-9_]*/g;
+  const re = /[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(expr))) {
-    const w = m[0];
-    if (KEYWORDS.has(w)) continue;
-    // 跳过字符串字面量内（简易：前面有引号且未闭合）
-    if (/^[A-Z][A-Z0-9_]+$/.test(w)) continue;
-    if (!out.includes(w)) out.push(w);
+  while ((m = re.exec(cleaned))) {
+    const root = m[0].split('.')[0];
+    if (KEYWORDS.has(root)) continue;
+    if (/^[A-Z][A-Z0-9_]+$/.test(root)) continue;
+    if (!out.includes(root)) out.push(root);
   }
   return out;
 }
@@ -95,7 +100,7 @@ export const R_REACH_01: SyncLintRule = {
 
 export const R_INV_01: SyncLintRule = {
   id: 'R-INV-01',
-  level: 'error',
+  level: 'warn',
   run(ctx) {
     const issues: LintIssue[] = [];
     for (const s of ctx.specs) {
@@ -104,7 +109,7 @@ export const R_INV_01: SyncLintRule = {
         for (const ref of extractFieldRefs(inv.expr)) {
           if (!fields.has(ref)) {
             issues.push({
-              ruleId: 'R-INV-01', level: 'error', target: `${s.name}.${inv.id}`, entity: s.name,
+              ruleId: 'R-INV-01', level: 'warn', target: `${s.name}.${inv.id}`, entity: s.name,
               message: `不变式引用不存在字段: ${ref}`,
             });
           }
@@ -131,11 +136,6 @@ export const R_SYNC_01: SyncLintRule = {
             ruleId: 'R-SYNC-01', level: 'warn', target: `${name}.impl.${key}`, entity: name, fixable: true,
             message: `实现基于的 spec 已变更，需重放 (specHashAtGen=${impl.specHashAtGen} cur=${cur})`,
           });
-          impl.sync = 'stale';
-          if (e.sync.state !== 'stale') {
-            e.sync = { state: 'stale', reason: 'spec 改于 impl 之后', currentSpecHash: cur, specHashAtGen: impl.specHashAtGen };
-            e.staleReason = e.sync.reason;
-          }
         }
       }
     }
@@ -230,10 +230,9 @@ export const R_ENUM_01: SyncLintRule = {
     const issues: LintIssue[] = [];
     for (const s of ctx.specs) {
       for (const a of s.attributes) {
-        if (a.required && (a.default === undefined || a.default === null || a.default === '')) {
-          issues.push({ ruleId: 'R-ENUM-01', level: 'error', target: `${s.name}.${a.name}`, entity: s.name, message: `必填属性缺默认值: ${a.name}` });
-        }
-        if (a.enum && a.default !== undefined && !a.enum.includes(String(a.default))) {
+        // 仅校验枚举字段的默认值是否在枚举内；不对必填+默认值报错，也不作用于非枚举字段
+        if (a.enum && a.enum.length && a.default !== undefined && a.default !== null && a.default !== ''
+          && !a.enum.includes(String(a.default))) {
           issues.push({ ruleId: 'R-ENUM-01', level: 'error', target: `${s.name}.${a.name}`, entity: s.name, message: `默认值不在枚举内: ${a.default}` });
         }
       }
@@ -253,16 +252,158 @@ export const R_DUP_01: SyncLintRule = {
         if (sc.has(x.name)) issues.push({ ruleId: 'R-DUP-01', level: 'error', target: `${s.name}.${x.name}`, entity: s.name, message: `重名状态: ${x.name}` });
         sc.add(x.name);
       });
-      const tc = new Set<string>();
-      s.transitions.forEach(t => {
-        if (tc.has(t.action)) issues.push({ ruleId: 'R-DUP-01', level: 'error', target: `${s.name}.${t.action}`, entity: s.name, message: `重名转移: ${t.action}` });
-        tc.add(t.action);
-      });
+      // 同 from + action：不同 to → 冲突转移；完全相同的 (from, action, to) → 重复行
+      const groups = new Map<string, { from: string; action: string; tos: string[] }>();
+      for (const t of s.transitions) {
+        const key = `${t.from}\u0000${t.action}`;
+        let g = groups.get(key);
+        if (!g) { g = { from: t.from, action: t.action, tos: [] }; groups.set(key, g); }
+        g.tos.push(t.to);
+      }
+      for (const g of groups.values()) {
+        const distinct = [...new Set(g.tos)];
+        if (distinct.length > 1) {
+          issues.push({
+            ruleId: 'R-DUP-01', level: 'error', target: `${s.name}.${g.action}`, entity: s.name,
+            message: `冲突转移: ${g.action}（${g.from} → ${distinct.join(' / ')}）`,
+          });
+        } else if (g.tos.length > 1) {
+          issues.push({
+            ruleId: 'R-DUP-01', level: 'error', target: `${s.name}.${g.action}`, entity: s.name,
+            message: `重名转移: ${g.action}（from ${g.from} → ${g.tos[0]}）`,
+          });
+        }
+      }
       const ac = new Set<string>();
       s.attributes.forEach(a => {
         if (ac.has(a.name)) issues.push({ ruleId: 'R-DUP-01', level: 'error', target: `${s.name}.${a.name}`, entity: s.name, message: `重名属性: ${a.name}` });
         ac.add(a.name);
       });
+    }
+    return issues;
+  },
+};
+
+export const R_PARSE_01: SyncLintRule = {
+  id: 'R-PARSE-01',
+  level: 'error',
+  run(ctx) {
+    const issues: LintIssue[] = [];
+    const domains: { key: SectionKey; label: string }[] = [
+      { key: 'attributes', label: 'Attributes' },
+      { key: 'states', label: 'States' },
+      { key: 'transitions', label: 'Transitions' },
+      { key: 'invariants', label: 'Invariants' },
+      { key: 'relations', label: 'Relations' },
+    ];
+    for (const s of ctx.specs ?? []) {
+      const { body } = splitFrontmatter(s.raw ?? '');
+      for (const line of body.replace(/\r\n/g, '\n').split('\n')) {
+        const m = line.match(/^(#{1,6})\s+(.*)$/);
+        if (!m) continue;
+        const heading = m[2].trim();
+        if (!heading) continue;
+        if (sectionTitleKind(heading)) continue;
+        const matched = domains.filter(d => sectionTitleHasDomainKeyword(heading, d.key)).map(d => d.label);
+        if (!matched.length) continue;
+        const ref = s.path || s.name;
+        issues.push({
+          ruleId: 'R-PARSE-01', level: 'error',
+          target: `${ref}#${heading}`,
+          entity: s.name,
+          message: `章节标题疑似 ${matched.join('/')} 但未被识别: ${heading}，请检查标题（可用 Attributes/States/Transitions/Invariants/Relations 或中文“属性/状态/转移/不变式/关系”等标题）`,
+        });
+      }
+    }
+    return issues;
+  },
+};
+
+export const R_DUP_02: SyncLintRule = {
+  id: 'R-DUP-02',
+  level: 'error',
+  run(ctx) {
+    const issues: LintIssue[] = [];
+    const specsByName = new Map<string, string[]>();
+    for (const s of ctx.specs ?? []) {
+      const list = specsByName.get(s.name) ?? [];
+      list.push(s.path || s.name);
+      specsByName.set(s.name, list);
+    }
+    for (const [name, paths] of [...specsByName.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (paths.length > 1) {
+        const sorted = paths.slice().sort((a, b) => a.localeCompare(b));
+        issues.push({
+          ruleId: 'R-DUP-02', level: 'error', target: name, entity: name,
+          message: `重复的实体名: ${name}（${sorted.join(', ')}）`,
+        });
+      }
+    }
+    const detailSources = ctx.details && ctx.details.length
+      ? ctx.details
+      : Object.values(ctx.manifest.details ?? {});
+    const detailsByName = new Map<string, string[]>();
+    for (const d of detailSources) {
+      const list = detailsByName.get(d.name) ?? [];
+      list.push(d.path || d.name);
+      detailsByName.set(d.name, list);
+    }
+    for (const [name, paths] of [...detailsByName.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+      if (paths.length > 1) {
+        const sorted = paths.slice().sort((a, b) => a.localeCompare(b));
+        issues.push({
+          ruleId: 'R-DUP-02', level: 'error', target: `details/${name}`,
+          message: `重复的 detail 名: ${name}（${sorted.join(', ')}）`,
+        });
+      }
+    }
+    return issues;
+  },
+};
+
+export const R_LINK_02: SyncLintRule = {
+  id: 'R-LINK-02',
+  level: 'error',
+  run(ctx) {
+    const issues: LintIssue[] = [];
+    const known = new Set<string>([
+      ...Object.keys(ctx.manifest.entities ?? {}),
+      ...(ctx.specs ?? []).map(s => s.name),
+    ]);
+    const sortedKnown = [...known].sort((a, b) => a.localeCompare(b));
+    const byLower = new Map<string, string>();
+    for (const n of sortedKnown) {
+      const k = n.toLowerCase();
+      if (!byLower.has(k)) byLower.set(k, n);
+    }
+    const suggestion = (target: string) => {
+      const hit = byLower.get(target.toLowerCase());
+      return hit && hit !== target ? `（大小写不匹配，建议: ${hit}）` : '';
+    };
+    for (const s of ctx.specs ?? []) {
+      for (const r of s.relations ?? []) {
+        if (!r.to || known.has(r.to)) continue;
+        issues.push({
+          ruleId: 'R-LINK-02', level: 'error', target: `${s.name}->${r.to}`, entity: s.name,
+          message: `关系指向不存在的实体: ${r.to}${suggestion(r.to)}`,
+        });
+      }
+    }
+    const detailSources = ctx.details && ctx.details.length
+      ? ctx.details
+      : Object.values(ctx.manifest.details ?? {});
+    const seen = new Set<string>();
+    for (const d of detailSources.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const b of d.bindsTo ?? []) {
+        if (known.has(b)) continue;
+        const key = `${d.name}\u0000${b}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        issues.push({
+          ruleId: 'R-LINK-02', level: 'error', target: `details/${d.name}`, entity: b,
+          message: `detail bindsTo 指向不存在的实体: ${b}${suggestion(b)}`,
+        });
+      }
     }
     return issues;
   },
@@ -349,6 +490,6 @@ export const R_ARCH_04: SyncLintRule = {
 };
 
 export const DETERMINISTIC_RULES: LintRule[] = [
-  R_LINK_01, R_STATE_01, R_REACH_01, R_INV_01, R_SYNC_01, R_COV_01, R_COV_02,
-  R_PIPE_01, R_ENUM_01, R_DUP_01, R_ARCH_01, R_ARCH_02, R_ARCH_03, R_ARCH_04,
+  R_LINK_01, R_LINK_02, R_STATE_01, R_REACH_01, R_INV_01, R_SYNC_01, R_COV_01, R_COV_02,
+  R_PIPE_01, R_ENUM_01, R_DUP_01, R_DUP_02, R_PARSE_01, R_ARCH_01, R_ARCH_02, R_ARCH_03, R_ARCH_04,
 ];

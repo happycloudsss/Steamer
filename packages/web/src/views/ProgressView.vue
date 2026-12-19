@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { apiGet } from '@/api/client';
 import { workspace } from '@/stores/workspace';
+import { loadDetailIndex, resolveUiDetailName } from '@/stores/details';
 import StatusDot from '@/components/StatusDot.vue';
 import IntentButton from '@/components/IntentButton.vue';
 import StatCards from './progress/StatCards.vue';
@@ -44,7 +45,7 @@ function removeFilter() {
 }
 
 watch(() => workspace.dirtyVersion, () => { load(); });
-onMounted(load);
+onMounted(() => { load(); loadDetailIndex(); });
 </script>
 
 <template>
@@ -89,7 +90,7 @@ onMounted(load);
             <div class="muted" style="margin: 4px 0 9px">{{ r.summary || '（无摘要）' }}</div>
             <div class="stage-row">
               <span>后端</span>
-              <StatusDot :state="r.spec?.state === 'done' ? 'complete' : r.spec?.state" title="规格" />
+              <StatusDot :state="r.spec?.state === 'done' ? 'done' : r.spec?.state" title="规格" />
               <StatusDot :state="r.pseudo?.state" title="伪代码" />
               <StatusDot :state="Object.keys(r.impl ?? {}).length ? 'partial' : 'absent'" title="实现" />
               <StatusDot :state="r.test?.state" title="契约测试" />
@@ -106,7 +107,7 @@ onMounted(load);
             </div>
             <div class="row" style="margin-top: 10px; gap: 6px">
               <IntentButton intent="replay-entity" :entity="r.name" :stack="'python'" label="重放此实体" size="tiny" type="warning" />
-              <IntentButton intent="revise-detail" :entity="r.name" :detail="`${String(r.name).toLowerCase()}-ui`" label="让 AI 修订" size="tiny" type="info" />
+              <IntentButton intent="revise-detail" :entity="r.name" :detail="resolveUiDetailName(r.name)" label="让 AI 修订" size="tiny" type="info" />
             </div>
           </div>
         </div>
@@ -116,7 +117,7 @@ onMounted(load);
         <TodoPanel :rows="rows" :annotations="annotations" />
       </template>
     </div>
-    <div v-if="loaded && !rows.length && view !== 'overview'" class="muted" style="margin-top: 10px">索引为空：请先在项目内运行 `steamer refresh` 或检查 specs/ 目录。</div>
+    <div v-if="loaded && !rows.length && view !== 'overview'" class="muted" style="margin-top: 10px">索引为空：请点击右上角「刷新索引」，或检查 specs/ 目录是否存在。</div>
   </div>
 </template>
 

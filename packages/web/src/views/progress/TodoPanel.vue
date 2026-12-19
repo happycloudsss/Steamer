@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import IntentButton from '@/components/IntentButton.vue';
 import EmptyState from '@/components/EmptyState.vue';
+import { loadDetailIndex, resolveUiDetailName } from '@/stores/details';
 
 const props = defineProps<{ rows: any[]; annotations?: any[] }>();
 const router = useRouter();
+onMounted(() => { void loadDetailIndex(); });
 
 interface Todo {
   key: string;
@@ -63,7 +65,7 @@ const todos = computed<Todo[]>(() => {
     if (r.fe?.uiDetail?.state === 'absent' && r.ui !== false) {
       out.push({
         key: `${r.name}-ui`, entity: r.name, kind: 'ui-detail',
-        label: '缺 UI design detail', intent: 'revise-detail', actionLabel: '让 AI 起草', detailTarget: `${r.name}-ui`, stack,
+        label: '缺 UI design detail', intent: 'revise-detail', actionLabel: '让 AI 起草', detailTarget: resolveUiDetailName(r.name), stack,
       });
     }
   }

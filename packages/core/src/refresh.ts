@@ -1,5 +1,5 @@
 import type {
-  ArchLane, DetailRecord, EntityProgress, FrontendLane, ImplRecord, Manifest,
+  ArchLane, DetailRecord, EntityProgress, FrontendLane, ImplRecord, ImplSource, LintLevel, Manifest,
   ParsedDetail, ParsedSpec, RelationEdge, SourceFile,
 } from './types.js';
 import { hashContent } from './hash.js';
@@ -8,17 +8,6 @@ import { decideSync, syncOfImpl } from './sync.js';
 import { decideCompleteness } from './completeness.js';
 import { parseRelations } from './relations.js';
 import { findCycles } from './graph.js';
-
-export interface ImplSource {
-  path: string;
-  content: string;
-  stack: string;
-  side: 'backend' | 'frontend';
-  mtime?: string;
-  specHashAtGen?: string;
-  declaredCoverage?: { commands?: string[]; invariants?: string[] };
-  testResult?: { total: number; passed: number; lastRunAt?: string };
-}
 
 export interface RefreshInput {
   specs: SourceFile[];
@@ -30,10 +19,18 @@ export interface RefreshInput {
   now: () => string;
 }
 
+export interface IndexDiagnostic {
+  ruleId: string;
+  level: LintLevel;
+  target: string;
+  message: string;
+}
+
 export interface RebuildResult {
   manifest: Manifest;
   parsedSpecs: ParsedSpec[];
   parsedDetails: ParsedDetail[];
+  diagnostics: IndexDiagnostic[];
 }
 
 const PIPELINE = ['spec', 'pseudo', 'impl', 'test', 'sync'] as const;
@@ -43,11 +40,66 @@ function maxMtime(files: { mtime?: string }[], fallback: string): string {
   return times.length ? times[times.length - 1]! : fallback;
 }
 
-function matchEntity(path: string, name: string): boolean {
-  const lower = path.replace(/\\/g, '/').toLowerCase();
-  const n = name.toLowerCase();
-  const file = lower.split('/').pop() ?? '';
-  return file.includes(n) || file.startsWith(n + '.') || file.startsWith(n + '-') || file.startsWith(n + '_');
+export type MatchableFile = { path: string; content?: string; declaredEntity?: string };
+
+export function parseDeclaredEntity(content: string | undefined): string | undefined {
+  if (!content) return undefined;
+  return content.match(/@entity\s+([A-Za-z_][\w-]*)/)?.[1];
+}
+
+function nameTokens(s: string): string[] {
+  return s
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9\u4e00-\u9fa5]+/)
+    .filter(Boolean)
+    .map(x => x.toLowerCase());
+}
+
+function fileStem(path: string): string {
+  const file = path.replace(/\\/g, '/').split('/').pop() ?? '';
+  return file.replace(/\.[^.]+$/, '');
+}
+
+/**
+ * 文件归属实体（scan 与写回共用）：
+ * 1) 显式 @entity / declaredEntity 优先；
+ * 2) 无显式声明时不做后缀 token 匹配：仅接受“归一化文件名 == 归一化实体名”
+ *    或“文件名首 token == 实体名（大小写不敏感）”。
+ */
+export function matchEntity(file: MatchableFile, name: string): boolean {
+  const declared = file.declaredEntity ?? parseDeclaredEntity(file.content);
+  if (declared) return declared === name;
+  const fileTokens = nameTokens(fileStem(file.path));
+  const entityTokens = nameTokens(name);
+  if (!fileTokens.length || !entityTokens.length) return false;
+  const entityNorm = entityTokens.join('');
+  if (fileTokens.join('') === entityNorm) return true;
+  return fileTokens[0] === entityNorm || fileTokens[0] === name.trim().toLowerCase();
+}
+
+function duplicateGroups(items: { name: string; path: string }[]): { name: string; paths: string[] }[] {
+  const byName = new Map<string, string[]>();
+  for (const it of items) {
+    const list = byName.get(it.name) ?? [];
+    list.push(it.path || it.name);
+    byName.set(it.name, list);
+  }
+  return [...byName.entries()]
+    .filter(([, paths]) => paths.length > 1)
+    .map(([name, paths]) => ({ name, paths: paths.slice().sort((a, b) => a.localeCompare(b)) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function firstByName<T extends { name: string; path: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const it of items) {
+    if (seen.has(it.name)) continue;
+    seen.add(it.name);
+    out.push(it);
+  }
+  return out;
 }
 
 export function rebuildIndexData(inp: RefreshInput): RebuildResult {
@@ -61,13 +113,30 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
     .sort((a, b) => a.path.localeCompare(b.path))
     .map(parseDetailFile);
 
+  // 重名时不抛错、不互相覆盖：按路径排序后第一个生效；parsedSpecs/parsedDetails 仍保留全部供 lint 诊断
+  const uniqueSpecs = firstByName(parsedSpecs);
+  const uniqueDetails = firstByName(parsedDetails);
+  const diagnostics: IndexDiagnostic[] = [];
+  for (const g of duplicateGroups(parsedSpecs)) {
+    diagnostics.push({
+      ruleId: 'R-DUP-02', level: 'error', target: g.name,
+      message: `重复的实体名: ${g.name}（${g.paths.join(', ')}）`,
+    });
+  }
+  for (const g of duplicateGroups(parsedDetails)) {
+    diagnostics.push({
+      ruleId: 'R-DUP-02', level: 'error', target: `details/${g.name}`,
+      message: `重复的 detail 名: ${g.name}（${g.paths.join(', ')}）`,
+    });
+  }
+
   const entities: Record<string, EntityProgress> = {};
   const details: Record<string, DetailRecord> = {};
-  for (const d of parsedDetails) details[d.name] = { ...detailToRecord(d), path: d.path };
-  const entityNames = parsedSpecs.map(s => s.name).sort();
+  for (const d of uniqueDetails) details[d.name] = { ...detailToRecord(d), path: d.path };
+  const entityNames = uniqueSpecs.map(s => s.name).sort();
   const architecture = parseArchitecture(inp.archFiles, inp.adrFiles, entityNames);
   // 实体归属兜底：architecture 缺失时用 spec frontmatter.context
-  for (const s of parsedSpecs) {
+  for (const s of uniqueSpecs) {
     if (!architecture.entityContext[s.name] && s.context) architecture.entityContext[s.name] = s.context;
   }
 
@@ -76,7 +145,7 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
   const cycles = findCycles(depGraph);
   const hasCycle = cycles.length > 0;
 
-  for (const spec of parsedSpecs) {
+  for (const spec of uniqueSpecs) {
     const mtime = inp.specs.find(f => f.path === spec.path)?.mtime;
     const curHash = hashContent(spec.raw);
     const ep: EntityProgress = {
@@ -100,7 +169,7 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
     };
 
     // pseudo
-    const pseudoFile = inp.pseudos.find(f => matchEntity(f.path, spec.name));
+    const pseudoFile = inp.pseudos.find(f => matchEntity(f, spec.name));
     if (pseudoFile) {
       ep.pseudo = { state: pseudoFile.content.trim() ? 'done' : 'draft', path: pseudoFile.path, updatedAt: pseudoFile.mtime };
     }
@@ -110,7 +179,7 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
       commands: spec.transitions.map(t => t.action),
       invariants: spec.invariants.map(i => i.id),
     };
-    for (const impl of inp.impls.filter(f => matchEntity(f.path, spec.name))) {
+    for (const impl of inp.impls.filter(f => matchEntity(f, spec.name))) {
       const key = `${impl.side}:${impl.stack}`;
       const rec: ImplRecord = {
         side: impl.side,
@@ -185,7 +254,7 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
     entities[spec.name] = ep;
   }
 
-  const relations: RelationEdge[] = parseRelations(parsedSpecs, details, entityNames);
+  const relations: RelationEdge[] = parseRelations(uniqueSpecs, details, entityNames);
   const allFiles = [...inp.specs, ...inp.details, ...inp.pseudos, ...inp.impls, ...inp.archFiles, ...inp.adrFiles];
   const manifest: Manifest = {
     version: 1,
@@ -198,7 +267,7 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
     relations,
     architecture,
   };
-  return { manifest, parsedSpecs, parsedDetails };
+  return { manifest, parsedSpecs, parsedDetails, diagnostics };
 }
 
 export function rebuildIndex(inp: RefreshInput): Manifest {

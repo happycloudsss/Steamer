@@ -4,6 +4,12 @@
   "version": "2.5.0",
   "description": "Steamer（蒸笼）· 本地优先的规格驱动开发工作台",
   "type": "module",
+  "bin": {
+    "steamer": "./bin/steamer.mjs"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "workspaces": [
     "packages/*",
     "apps/*"
@@ -13,6 +19,7 @@
     "dev:web": "npm --workspace @steamer/web run dev",
     "build": "npm --workspace @steamer/web run build",
     "start": "tsx apps/server/src/index.ts",
+    "steamer": "tsx apps/cli/src/index.ts",
     "refresh": "tsx apps/cli/src/index.ts manifest refresh",
     "lint": "tsx apps/cli/src/index.ts lint",
     "test": "vitest run",

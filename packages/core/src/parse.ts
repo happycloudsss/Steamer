@@ -11,14 +11,152 @@ export function baseName(p: string): string {
 export function entityNameOf(path: string): string {
   const base = baseName(path);
   const name = base.replace(/-state$/i, '').replace(/[-_](spec|state)$/i, '');
+  // snake_case / kebab-case → PascalCase；已大写驼峰保持原样
+  if (/[-_]/.test(name)) {
+    return name.split(/[-_]+/).filter(Boolean)
+      .map(part => capitalize(part))
+      .join('');
+  }
   return capitalize(name);
 }
 
 function capitalize(s: string): string {
   if (!s) return s;
-  // 保留已大写驼峰（如 WorkOrder）
-  if (/[A-Z]/.test(s)) return s[0].toUpperCase() + s.slice(1);
   return s[0].toUpperCase() + s.slice(1);
+}
+
+export const SECTION_ALIASES = {
+  attributes: ['attributes', '属性', '字段'],
+  states: ['states', '状态', '状态机'],
+  transitions: ['transitions', '转移', '状态转移'],
+  invariants: ['invariants', '不变式'],
+  relations: ['relations', '关联', '关系'],
+  sideEffects: ['side effects', 'sideeffects', 'side-effects', '副作用', '跨聚合'],
+} as const;
+
+export type SectionKey = keyof typeof SECTION_ALIASES;
+
+/** 归一化章节标题：去编号/强调/大小写/首尾空白 */
+export function normalizeSectionTitle(title: string): string {
+  let s = title.trim().replace(/^#{1,6}\s+/, '');
+  s = s.replace(/[*_`~]/g, '');
+  s = s.replace(/^[（(]\s*\d+\s*[）)]\s*/, '');
+  s = s.replace(/^\d+(?:\.\d+)*(?:[.、:：)）]|\s)+/, '');
+  return s.replace(/[:：]\s*$/, '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** 章节标题允许的修饰后缀（表/表格/说明/列表/清单/table/tables/list） */
+const SECTION_SUFFIX_RE = /(?:\s*(?:表格|表|说明|列表|清单)|\s+(?:tables?|lists?))\s*$/;
+
+function stripSectionSuffix(title: string): string {
+  let out = title.trim();
+  for (;;) {
+    const next = out.replace(SECTION_SUFFIX_RE, '').trim();
+    if (!next || next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+function splitTitleScripts(s: string): string[] {
+  return s
+    .replace(/([A-Za-z0-9])\s*([\u4e00-\u9fa5])/g, '$1\u0000$2')
+    .replace(/([\u4e00-\u9fa5])\s*([A-Za-z0-9])/g, '$1\u0000$2')
+    .split('\u0000')
+    .map(x => x.trim())
+    .filter(Boolean);
+}
+
+/** 生成标题候选片段：整体、去后缀、括号内/外、斜杠并列、中英文分段 */
+function sectionTitleVariants(title: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (raw: string) => {
+    const t = raw.trim();
+    if (!t) return;
+    if (!seen.has(t)) { seen.add(t); out.push(t); }
+    const stripped = stripSectionSuffix(t);
+    if (stripped && stripped !== t && !seen.has(stripped)) { seen.add(stripped); out.push(stripped); }
+  };
+  const visit = (raw: string) => {
+    const s = raw.trim();
+    if (!s) return;
+    push(s);
+    const slashParts = s.split(/\s*[\/／|｜]\s*/).map(x => x.trim()).filter(Boolean);
+    if (slashParts.length > 1) {
+      slashParts.forEach(visit);
+      return;
+    }
+    const parenRe = /[（(]([^（）()]*)[）)]/g;
+    const inners: string[] = [];
+    let m: RegExpExecArray | null;
+    while ((m = parenRe.exec(s))) {
+      if (m[1].trim()) inners.push(m[1]);
+    }
+    if (inners.length) {
+      const outer = s.replace(/[（(][^（）()]*[）)]/g, ' ').trim();
+      if (outer) visit(outer);
+      inners.forEach(visit);
+      return;
+    }
+    const parts = splitTitleScripts(s);
+    if (parts.length > 1) parts.forEach(visit);
+  };
+  visit(normalizeSectionTitle(title));
+  return out;
+}
+
+export function sectionTitleMatches(title: string, names: readonly string[]): boolean {
+  const variants = sectionTitleVariants(title);
+  if (!variants.length) return false;
+  const aliases = new Set<string>();
+  for (const n of names) {
+    const norm = normalizeSectionTitle(n);
+    if (norm) {
+      aliases.add(norm);
+      const stripped = stripSectionSuffix(norm);
+      if (stripped) aliases.add(stripped);
+    }
+  }
+  return variants.some(v => aliases.has(v));
+}
+
+/** 标题属于哪个已知章节（用于 lint/写回的未识别标题判断） */
+export function sectionTitleKind(title: string): SectionKey | undefined {
+  for (const key of Object.keys(SECTION_ALIASES) as SectionKey[]) {
+    if (sectionTitleMatches(title, SECTION_ALIASES[key])) return key;
+  }
+  return undefined;
+}
+
+const SECTION_DOMAIN_KEYWORDS: Record<SectionKey, RegExp> = {
+  attributes: /属性|字段|attributes?/i,
+  states: /状态(?!转移)|states?/i,
+  transitions: /转移|transitions?/i,
+  invariants: /不变式|invariants?/i,
+  relations: /关系|关联|relations?/i,
+  sideEffects: /副作用|跨聚合|side[-\s]?effects?/i,
+};
+
+/** 标题是否含有某类章节的领域关键词（不判断是否已识别） */
+export function sectionTitleHasDomainKeyword(title: string, section: SectionKey): boolean {
+  const t = normalizeSectionTitle(title);
+  return !!t && SECTION_DOMAIN_KEYWORDS[section].test(t);
+}
+
+/** 枚举单元格：去方括号，按逗号/中文逗号/竖线切分，trim、去空、去重 */
+export function parseEnumCell(raw: string | undefined): string[] | undefined {
+  if (raw == null) return undefined;
+  const out: string[] = [];
+  for (const part of raw.replace(/[\[\]]/g, '').split(/[,\uFF0C|]/)) {
+    const v = part.trim();
+    if (v && !out.includes(v)) out.push(v);
+  }
+  return out.length ? out : undefined;
+}
+
+function transitionKey(from: string, action: string, to: string): string {
+  return `${from}\u0000${action}\u0000${to}`;
 }
 
 function normKey(s: string): string {
@@ -70,20 +208,35 @@ export function parseTables(md: string): Record<string, string>[][] {
 function splitRow(line: string): string[] {
   let s = line.trim();
   if (s.startsWith('|')) s = s.slice(1);
-  if (s.endsWith('|')) s = s.slice(0, -1);
-  return s.split('|').map(x => x.trim());
+  if (s.endsWith('|') && !s.endsWith('\\|')) s = s.slice(0, -1);
+  const cells: string[] = [];
+  let cur = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '\\' && s[i + 1] === '|') { cur += '|'; i++; continue; }
+    if (ch === '[') depth++;
+    else if (ch === ']') depth = Math.max(0, depth - 1);
+    if (ch === '|' && depth === 0) {
+      cells.push(cur.trim());
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
-function sectionOf(body: string, names: string[]): string {
+function sectionOf(body: string, names: readonly string[]): string {
   const lines = body.replace(/\r\n/g, '\n').split('\n');
-  let out: string[] = [];
+  const out: string[] = [];
   let active = false;
   let level = 0;
   for (const line of lines) {
     const h = line.match(/^(#{1,6})\s+(.*)$/);
     if (h) {
-      const title = h[2].trim().toLowerCase();
-      if (names.some(n => title.includes(n.toLowerCase()))) {
+      if (sectionTitleMatches(h[2], names)) {
         active = true;
         level = h[1].length;
         continue;
@@ -119,16 +272,15 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
 
   // Attributes
   const attributes: ParsedSpec['attributes'] = [];
-  const attrSec = sectionOf(body, ['attributes', '属性', '字段']);
+  const attrSec = sectionOf(body, SECTION_ALIASES.attributes);
   for (const row of parseTables(attrSec).flat()) {
     const n = row.name || row.field;
     if (!n || n === 'name') continue;
-    const enumRaw = row.enum;
     attributes.push({
       name: n,
       type: row.type || undefined,
       required: row.required ? /^(true|yes|是|1)$/i.test(row.required) : undefined,
-      enum: enumRaw ? asArray(enumRaw.replace(/^\[|\]$/g, '')).concat(enumRaw.startsWith('[') ? [] : enumRaw.split(/[|/]/).map(x => x.trim())).filter(Boolean) : undefined,
+      enum: parseEnumCell(row.enum),
       default: parseDefault(row.default),
       ref: row.ref || row['ref-entity'] || row.entity || undefined,
       refKind: row['ref-kind'] || row['relation'] || undefined,
@@ -137,7 +289,7 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
 
   // States
   const states: { name: string; kind?: string }[] = [];
-  const stateSec = sectionOf(body, ['states', '状态', '状态机']);
+  const stateSec = sectionOf(body, SECTION_ALIASES.states);
   for (const row of parseTables(stateSec).flat()) {
     const n = row.name || row.state;
     if (n && n !== 'name') states.push({ name: n, kind: row.kind || row.type || undefined });
@@ -164,13 +316,13 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
 
   // Transitions
   const transitions: ParsedSpec['transitions'] = [];
-  const transSec = sectionOf(body, ['transitions', '转移', '状态转移']);
+  const transSec = sectionOf(body, SECTION_ALIASES.transitions);
   for (const row of parseTables(transSec).flat()) {
     const action = row.action || row.name || row.command || row.event;
     const from = row.from;
     const to = row.to;
     if (!action || action === 'action' || !from || !to) continue;
-    if (transitions.some(t => t.action === action && t.from === from && t.to === to)) continue;
+    if (transitions.some(t => transitionKey(t.from, t.action, t.to) === transitionKey(from, action, to))) continue;
     transitions.push({
       action,
       from,
@@ -182,7 +334,7 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
   }
   for (const line of transSec.split('\n')) {
     const m = line.match(/^\s*[-*]\s+`?([A-Za-z_][\w-]*)`?\s*[：:]\s*`?([A-Za-z_][\w-]*)`?\s*(?:->|→)\s*`?([A-Za-z_][\w-]*)`?\s*(.*)$/);
-    if (m && !transitions.some(t => t.action === m[1])) {
+    if (m && !transitions.some(t => transitionKey(t.from, t.action, t.to) === transitionKey(m[2], m[1], m[3]))) {
       const rest = m[4] ?? '';
       const raisesM = rest.match(/raises?\s*[:=]\s*([\w,|]+)/i);
       transitions.push({
@@ -193,7 +345,7 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
     }
   }
   for (const tr of Array.isArray(fm.transitions) ? fm.transitions : []) {
-    if (tr && tr.action && tr.from && tr.to && !transitions.some(t => t.action === tr.action)) {
+    if (tr && tr.action && tr.from && tr.to && !transitions.some(t => transitionKey(t.from, t.action, t.to) === transitionKey(String(tr.from), String(tr.action), String(tr.to)))) {
       transitions.push({
         action: String(tr.action), from: String(tr.from), to: String(tr.to),
         guard: tr.guard ? String(tr.guard) : undefined,
@@ -204,7 +356,7 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
 
   // Invariants
   const invariants: ParsedSpec['invariants'] = [];
-  const invSec = sectionOf(body, ['invariants', '不变式']);
+  const invSec = sectionOf(body, SECTION_ALIASES.invariants);
   for (const row of parseTables(invSec).flat()) {
     if (row.id || row.expr) invariants.push({ id: row.id || `INV-${name.toUpperCase()}-${invariants.length + 1}`, expr: row.expr || row.rule || '' });
   }
@@ -221,7 +373,7 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
 
   // Relations
   const relations: ParsedSpec['relations'] = [];
-  const relSec = sectionOf(body, ['relations', '关联', '关系']);
+  const relSec = sectionOf(body, SECTION_ALIASES.relations);
   for (const row of parseTables(relSec).flat()) {
     const to = row.to || row.target || row.entity || row.ref;
     if (!to || to === 'to' || to === 'target') continue;
@@ -245,7 +397,7 @@ export function parseSpecFile(file: SourceFile): ParsedSpec {
 
   // SideEffects
   const sideEffects: string[] = [];
-  const seSec = sectionOf(body, ['side effects', 'sideeffects', '副作用', '跨聚合']);
+  const seSec = sectionOf(body, SECTION_ALIASES.sideEffects);
   for (const line of seSec.split('\n')) {
     const m = line.match(/^\s*[-*]\s+`?([A-Za-z_]\w*)`?\s*(?:->|→)\s*`?([A-Za-z_]\w*)`?/);
     if (m) sideEffects.push(`${m[1]}->${m[2]}`);
@@ -281,6 +433,7 @@ function parseDefault(v: string | undefined): any {
 export function parseDetailFile(file: SourceFile): ParsedDetail {
   const { data: fm, body } = splitFrontmatter(file.content);
   const firstHeading = body.match(/^#\s+(.+)$/m)?.[1]?.trim();
+  const title = fm.title ? String(fm.title).trim() : firstHeading;
   const name = String(fm.name ?? baseName(file.path));
   const kindRaw = String(fm.kind ?? 'behavior').toLowerCase();
   const kind: ParsedDetail['kind'] = kindRaw === 'ui' ? 'ui' : kindRaw === 'integration' ? 'integration' : 'behavior';
@@ -318,7 +471,7 @@ export function parseDetailFile(file: SourceFile): ParsedDetail {
   return {
     name,
     path: file.path,
-    title: firstHeading,
+    title,
     kind,
     status,
     bindsTo,

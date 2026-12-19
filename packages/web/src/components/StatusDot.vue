@@ -4,7 +4,7 @@ import { computed } from 'vue';
 const props = defineProps<{ state: string; label?: string; size?: number; showLabel?: boolean }>();
 
 const LABELS: Record<string, string> = {
-  complete: '完成', synced: '同步', done: '完成', partial: '进行中', stale: 'stale（spec 改于 impl 之后）',
+  complete: '自报完成', synced: '同步', done: '完成', partial: '进行中', stale: 'stale（spec 改于 impl 之后）',
   draft: '草稿', none: '无', absent: '未开始', unknown: '未知', blocked: '阻塞', running: '运行中', final: '定稿',
 };
 
@@ -23,11 +23,14 @@ const color = computed(() => {
 });
 
 const text = computed(() => props.label ?? LABELS[props.state] ?? props.state);
+const titleText = computed(() => props.state === 'complete'
+  ? '自报完成：完整度来自代码中的 @coverage / @test 声明，不代表外部独立验证'
+  : text.value);
 const isStale = computed(() => props.state === 'stale');
 </script>
 
 <template>
-  <span class="status-dot-wrap" :title="text">
+  <span class="status-dot-wrap" :title="titleText">
     <span class="dot" :class="{ stale: isStale }" :style="{ width: (size ?? 9) + 'px', height: (size ?? 9) + 'px', background: color }"></span>
     <span v-if="showLabel" class="dot-label">{{ text }}</span>
   </span>

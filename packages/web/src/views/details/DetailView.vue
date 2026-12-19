@@ -5,6 +5,7 @@ import { apiGet } from '@/api/client';
 import { workspace } from '@/stores/workspace';
 import StatusDot from '@/components/StatusDot.vue';
 import IntentButton from '@/components/IntentButton.vue';
+import EntityTag from '@/components/EntityTag.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import { highlightCode } from '@/utils/highlight';
 
@@ -15,12 +16,24 @@ const error = ref('');
 const viewMode = ref<'rendered' | 'raw'>('rendered');
 const highlighted = ref('');
 const semanticHtml = ref('');
+const owner = ref('');
 
 const pathParam = computed(() => String(route.params.path ?? ''));
+
+async function loadOwner(d: any) {
+  owner.value = '';
+  const entityName = d?.bindsTo?.[0];
+  if (!entityName) return;
+  try {
+    const info = await apiGet(`/api/manifest/entity/${encodeURIComponent(entityName)}`);
+    owner.value = info?.overview?.owner ?? info?.entity?.owner ?? '';
+  } catch { /* 实体缺失时优雅降级为未指派 */ }
+}
 
 async function load() {
   error.value = '';
   detail.value = null;
+  owner.value = '';
   try {
     let d;
     try {
@@ -34,6 +47,7 @@ async function load() {
     if (d.kind === 'ui' && d.layers?.semantic) {
       semanticHtml.value = await highlightCode(d.layers.semantic, 'yaml');
     }
+    await loadOwner(d);
   } catch (e: any) {
     error.value = e?.message ?? '加载 detail 失败';
   }
@@ -70,7 +84,11 @@ onMounted(load);
           </span>
           <StatusDot :state="detail.status === 'final' ? 'final' : 'draft'" :label="detail.status === 'final' ? '定稿' : '草稿'" show-label />
           <span class="muted">绑定实体：</span>
-          <a v-for="e in detail.bindsTo" :key="e" class="entity-link" @click="router.push(`/entity/${e}`)">{{ e }}</a>
+          <a v-for="e in detail.bindsTo ?? []" :key="e" class="entity-link" @click="router.push(`/entity/${encodeURIComponent(e)}`)">{{ e }}</a>
+          <span v-if="!(detail.bindsTo ?? []).length" class="muted">无</span>
+          <span class="muted">负责人：</span>
+          <EntityTag v-if="owner" :owner="owner" />
+          <span v-else class="muted">未指派</span>
           <span class="muted mono">{{ detail.path }}</span>
         </div>
         <div v-if="detail.summary" class="summary">{{ detail.summary }}</div>

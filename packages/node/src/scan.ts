@@ -61,11 +61,21 @@ function parseCoverage(content: string): { commands?: string[]; invariants?: str
   return { commands: split(m[1]), invariants: split(m[2]) };
 }
 
-function parseTestResult(content: string): { total: number; passed: number; lastRunAt?: string } | undefined {
+function parseTestResult(content: string, mtime?: string): { total: number; passed: number; lastRunAt?: string } | undefined {
   const m = content.match(/@test\s+total=(\d+)\s+passed=(\d+)/);
   if (!m) return undefined;
-  return { total: Number(m[1]), passed: Number(m[2]), lastRunAt: new Date(0).toISOString() };
+  return { total: Number(m[1]), passed: Number(m[2]), lastRunAt: mtime ?? new Date(0).toISOString() };
 }
+
+function readDeclaredEntity(content: string): string | undefined {
+  const m = content.match(/@entity\s+([A-Za-z_][\w-]*)/);
+  return m?.[1];
+}
+
+const EXT_STACK: Record<string, string> = {
+  '.py': 'python', '.ts': 'ts', '.tsx': 'ts', '.js': 'ts', '.mjs': 'ts', '.jsx': 'ts',
+  '.go': 'go', '.java': 'java', '.kt': 'kotlin', '.rs': 'rust', '.cs': 'cs', '.vue': 'vue3',
+};
 
 /** 白名单扫描：specs/ details/ architecture/ adr/ src/ assets/pdl/（.steamer/ 永不在内） */
 export function scan(root: string): ScanResult {
@@ -80,10 +90,14 @@ export function scan(root: string): ScanResult {
   const impls: ImplSource[] = implPaths.map(full => {
     const src = readSource(root, full);
     const segs = src.path.split('/');
-    const seg = (segs[1] ?? 'ts').toLowerCase();
-    const isFe = /frontend|vue|web|ui/.test(seg) || /@side\s+frontend/.test(src.content);
-    const stack = seg === 'frontend' || seg === 'vue' || seg === 'web' ? 'vue3' : seg;
-    return {
+    // B7：直接放在 src/ 下的文件（如 src/lot.py）按扩展名推断 stack
+    const hasDirLayer = segs.length > 2 && !segs[1].includes('.');
+    const dirSeg = hasDirLayer ? segs[1].toLowerCase() : '';
+    const extSeg = EXT_STACK[extname(src.path).toLowerCase()] ?? 'ts';
+    let stack = dirSeg || extSeg;
+    if (stack === 'frontend' || stack === 'vue' || stack === 'web') stack = 'vue3';
+    const isFe = stack === 'vue3' || /frontend|vue|web|ui/.test(dirSeg) || /@side\s+frontend/.test(src.content);
+    const rec: ImplSource & { declaredEntity?: string } = {
       path: src.path,
       content: src.content,
       stack,
@@ -91,17 +105,40 @@ export function scan(root: string): ScanResult {
       mtime: src.mtime,
       specHashAtGen: readSpecHashAtGen(src.content),
       declaredCoverage: parseCoverage(src.content),
-      testResult: parseTestResult(src.content),
+      testResult: parseTestResult(src.content, src.mtime),
+      declaredEntity: readDeclaredEntity(src.content),
     };
+    return rec;
   });
   return { specs, details, pseudos, impls, archFiles, adrFiles };
 }
 
+const HASH_COMMENT_EXTS = new Set([
+  '.py', '.sh', '.bash', '.zsh', '.yaml', '.yml', '.ps1', '.rb', '.toml', '.ini',
+]);
+const DASH_COMMENT_EXTS = new Set(['.sql', '.lua']);
+const HTML_COMMENT_EXTS = new Set(['.html', '.htm', '.vue', '.xml', '.md', '.markdown']);
+
+/** N24：按文件扩展名选择注释符；未知类型回退 // */
+export function commentStyleForFile(filePath: string, content = ''): { prefix: string; suffix: string } {
+  const ext = extname(filePath).toLowerCase();
+  if (HASH_COMMENT_EXTS.has(ext)) return { prefix: '#', suffix: '' };
+  if (DASH_COMMENT_EXTS.has(ext)) return { prefix: '--', suffix: '' };
+  if (HTML_COMMENT_EXTS.has(ext)) return { prefix: '<!--', suffix: '-->' };
+  if (ext) return { prefix: '//', suffix: '' };
+  if (/^#!.*\b(python|bash|sh|zsh|pwsh|ruby)\b/i.test(content)) return { prefix: '#', suffix: '' };
+  if (/^--\s/.test(content)) return { prefix: '--', suffix: '' };
+  return { prefix: '//', suffix: '' };
+}
+
 /** 盖章 @specHash（CLI 回写源码内标记，不碰索引） */
-export function stampSpecHashContent(content: string, specHash: string): string {
+export function stampSpecHashContent(content: string, specHash: string, filePath = ''): string {
   const re = /@specHash\s+[a-f0-9]+/;
   if (re.test(content)) return content.replace(re, `@specHash ${specHash}`);
   const nl = content.includes('\r\n') ? '\r\n' : '\n';
-  const comment = /\.py$/.test(content) || /^#!/.test(content) ? `# @specHash ${specHash}` : `// @specHash ${specHash}`;
+  const { prefix, suffix } = commentStyleForFile(filePath, content);
+  const comment = suffix
+    ? `${prefix} @specHash ${specHash} ${suffix}`
+    : `${prefix} @specHash ${specHash}`;
   return `${comment}${nl}${content}`;
 }

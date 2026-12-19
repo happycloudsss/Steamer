@@ -1,20 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { VueFlow, MarkerType } from '@vue-flow/core';
-import '@vue-flow/core/dist/style.css';
-import '@vue-flow/core/dist/theme-default.css';
 import { NButton } from 'naive-ui';
 import { apiGet } from '@/api/client';
 import { workspace } from '@/stores/workspace';
 import EmptyState from '@/components/EmptyState.vue';
-import { layoutGraph } from '@/utils/graphLayout';
+import ModuleDependencyGraph from '@/components/ModuleDependencyGraph.vue';
 
 const router = useRouter();
 const arch = ref<any | null>(null);
-const graphNodes = ref<any[]>([]);
-const graphEdges = ref<any[]>([]);
-const layoutReady = ref(false);
 const selectedModule = ref('');
 const adrSection = ref<HTMLElement | null>(null);
 
@@ -22,63 +16,16 @@ const modules = computed<any[]>(() => arch.value?.modules ?? []);
 const crossAggregate = computed<any[]>(() => arch.value?.crossAggregate ?? []);
 const adrList = computed<any[]>(() => arch.value?.adr ?? []);
 const cyclePass = computed(() => !!arch.value?.cyclePass);
-const cycleEdges = computed(() => {
-  const s = new Set<string>();
-  for (const c of arch.value?.cycles ?? []) {
-    for (let i = 0; i < c.length - 1; i++) s.add(`${c[i]}->${c[i + 1]}`);
-  }
-  return s;
-});
 
 async function load() {
   try {
     arch.value = await apiGet('/api/architecture');
-    await buildGraph();
   } catch { /* ignore */ }
 }
 
-async function buildGraph() {
-  const mods = modules.value;
-  if (!mods.length) { graphNodes.value = []; graphEdges.value = []; layoutReady.value = true; return; }
-  layoutReady.value = false;
-  const edgesRaw = mods.flatMap((m: any) => (m.dependsOn ?? []).map((d: string) => ({ from: m.name, to: d })));
-  const pos = await layoutGraph(
-    mods.map((m: any) => ({ id: m.name, width: 165, height: 52 })),
-    edgesRaw.map((e: any, i: number) => ({ id: `e${i}`, source: e.from, target: e.to })),
-    { direction: 'RIGHT', spacing: 64 },
-  );
-  graphNodes.value = mods.map((m: any) => ({
-    id: m.name,
-    position: pos[m.name] ?? { x: 0, y: 0 },
-    label: m.name,
-    data: { label: m.name },
-    style: {
-      width: '165px', borderRadius: '8px', background: '#fff',
-      border: `2px solid ${selectedModule.value === m.name ? 'var(--blue)' : '#C5CCDB'}`,
-      fontWeight: 600, fontSize: '12px',
-      boxShadow: '0 1px 4px rgba(20,30,60,.08)',
-    },
-  }));
-  graphEdges.value = edgesRaw.map((e: any, i: number) => {
-    const bad = cycleEdges.value.has(`${e.from}->${e.to}`);
-    const color = bad ? '#D03050' : '#7D8AA5';
-    return {
-      id: `e${i}`,
-      source: e.from,
-      target: e.to,
-      label: bad ? '依赖成环' : '',
-      type: 'default',
-      style: { stroke: color, strokeWidth: bad ? 2.4 : 1.6, strokeDasharray: bad ? '6 4' : undefined },
-      labelStyle: { fill: color, fontSize: 10 },
-      markerEnd: { type: MarkerType.ArrowClosed, color, width: 15, height: 15 },
-    };
-  });
-  layoutReady.value = true;
-}
-
-function onNodeClick(ev: any) {
-  selectedModule.value = ev?.node?.id ?? '';
-  buildGraph();
+function onModuleClick(name: string) {
+  if (!name) return;
+  selectedModule.value = name;
   nextTick(() => adrSection.value?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 }
 
@@ -106,28 +53,22 @@ onMounted(load);
               {{ cyclePass ? 'R-ARCH-01 通过 · 无环' : 'R-ARCH-01 失败 · 存在模块依赖环' }}
             </span>
             <span v-if="!cyclePass" class="muted">{{ (arch.cycles ?? []).map((c: string[]) => c.join(' → ')).join('；') }}</span>
-            <span class="chip b">点击方块滚到 ADR 列表</span>
+            <span class="chip b">悬停高亮依赖 · 点击方块定位 ADR</span>
           </div>
-          <span class="muted">只读 · elkjs 自动布局</span>
+          <span class="muted">只读 · 自动布局</span>
         </div>
         <div class="graph-canvas">
-          <VueFlow
-            v-if="layoutReady"
-            :nodes="graphNodes"
-            :edges="graphEdges"
-            :fit-view-on-init="true"
-            :nodes-draggable="false"
-            :nodes-connectable="false"
-            :min-zoom="0.4"
-            :max-zoom="1.6"
-            @node-click="onNodeClick"
+          <ModuleDependencyGraph
+            :modules="modules"
+            :cycles="arch.cycles ?? []"
+            :selected="selectedModule"
+            @module-click="onModuleClick"
           />
-          <div v-else class="empty-note">布局计算中…</div>
         </div>
         <div class="legend">
           <span><svg width="30" height="8"><line x1="0" y1="4" x2="30" y2="4" stroke="#7D8AA5" stroke-width="1.6" /></svg> 模块依赖 dependsOn</span>
           <span><svg width="30" height="8"><line x1="0" y1="4" x2="30" y2="4" stroke="#D03050" stroke-width="2.4" stroke-dasharray="6 4" /></svg> 依赖环（R-ARCH-01 红）</span>
-          <span class="muted">依赖方向：调用方 → 被依赖方</span>
+          <span class="muted">依赖方向：调用方 → 被依赖方；悬停节点可聚焦其直接依赖</span>
         </div>
       </div>
 
@@ -197,8 +138,7 @@ onMounted(load);
 <style scoped>
 .graph-card { overflow: hidden; }
 .graph-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.graph-canvas { height: 340px; background: radial-gradient(circle, #EDF0F5 1px, transparent 1px); background-size: 18px 18px; }
-.graph-canvas :deep(.vue-flow) { background: transparent; }
+.graph-canvas { position: relative; height: 340px; }
 .legend { display: flex; gap: 16px; flex-wrap: wrap; padding: 8px 14px; border-top: 1px solid var(--line); background: #FAFBFD; font-size: 11px; color: var(--t2); align-items: center; }
 .hl td { background: #F4F9FF; }
 .cross-card { padding: 9px 0; border-bottom: 1px solid #F0F2F6; }

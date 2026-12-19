@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { NSelect } from 'naive-ui';
 import { apiGet, apiPost } from '@/api/client';
 import { workspace } from '@/stores/workspace';
+import { loadDetailIndex, resolveUiDetailName } from '@/stores/details';
 import IntentButton from '@/components/IntentButton.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import { message } from '@/ui';
@@ -16,7 +17,7 @@ const entities = ref<string[]>([]);
 const selected = ref('');
 const preflight = ref<any | null>(null);
 const preLoading = ref(false);
-const levelFilter = ref<'all' | 'error' | 'warn' | 'suggestion'>('all');
+const levelFilter = ref<'all' | 'error' | 'warn' | 'suggestion' | 'info'>('all');
 const noteOpen = ref<string | null>(null);
 const noteDraft = reactive<Record<string, { body: string; tag: string }>>({});
 
@@ -24,6 +25,12 @@ const filtered = computed(() => {
   if (levelFilter.value === 'all') return issues.value;
   return issues.value.filter(i => i.level === levelFilter.value);
 });
+const levelCounts = computed(() => ({
+  error: issues.value.filter(i => i.level === 'error').length,
+  warn: issues.value.filter(i => i.level === 'warn').length,
+  suggestion: issues.value.filter(i => i.level === 'suggestion').length,
+  info: issues.value.filter(i => i.level === 'info').length,
+}));
 
 const suggestions = computed(() => issues.value.filter(i => i.level === 'suggestion'));
 const deterministic = computed(() => issues.value.filter(i => i.level !== 'suggestion'));
@@ -83,7 +90,7 @@ async function load() {
     entities.value = data.entities ?? [];
     const q = String(route.query.entity ?? '');
     if (!selected.value) {
-      selected.value = (q && entities.value.includes(q)) ? q : (entities.value.includes('Lot') ? 'Lot' : (entities.value[0] ?? ''));
+      selected.value = (q && entities.value.includes(q)) ? q : (entities.value[0] ?? '');
     }
     if (selected.value) await loadPreflight(selected.value);
   } catch { /* ignore */ }
@@ -101,24 +108,60 @@ function issueEntity(i: any): string {
 function suggestionDetail(i: any): string {
   const m = String(i.message).match(/detail\s+([\w-]+)/);
   if (m) return m[1];
-  return `${issueEntity(i).toLowerCase()}-ui`;
+  return resolveUiDetailName(issueEntity(i));
+}
+function fixStack(i: any): string {
+  const m = String(i.target ?? '').match(/\.impl\.[^:]+:([\w-]+)/);
+  return m?.[1] || 'python';
+}
+function targetRoute(i: any): string {
+  const t = String(i.target ?? '').trim();
+  const entity = i.entity || selected.value;
+  if (!t) return entity ? `/entity/${encodeURIComponent(entity)}` : '/entities';
+  if (t.startsWith('details/')) {
+    return `/detail/${encodeURIComponent(t.slice('details/'.length))}`;
+  }
+  if (t.startsWith('specs/')) {
+    const name = t.slice('specs/'.length).replace(/\.spec\.md$/i, '');
+    return `/entity/${encodeURIComponent(name)}?tab=spec`;
+  }
+  if (t.startsWith('module:') || t.startsWith('architecture/')) return '/architecture';
+  if (t.startsWith('adr/')) {
+    return `/adr/${encodeURIComponent(t.slice(4).replace(/\.md$/i, ''))}`;
+  }
+  if (t.includes('.impl.')) {
+    const e = t.split('.impl.')[0] || entity;
+    return `/entity/${encodeURIComponent(e)}?tab=impl`;
+  }
+  if (t.includes('→') || t.includes('->')) {
+    const first = t.split(/→|->/)[0];
+    if (entity && t.includes(entity)) return `/entity/${encodeURIComponent(entity)}`;
+    if (first && /^[A-Za-z_][\w]*$/.test(first)) return `/entity/${encodeURIComponent(first)}`;
+    return '/entities';
+  }
+  if (entity && (t === entity || t.startsWith(entity + '.'))) {
+    return `/entity/${encodeURIComponent(entity)}${t.includes('.impl') ? '?tab=impl' : ''}`;
+  }
+  const first = t.split('.')[0];
+  return first ? `/entity/${encodeURIComponent(first)}` : '/entities';
 }
 
 watch(() => workspace.dirtyVersion, () => { load(); });
-onMounted(load);
+onMounted(() => { load(); loadDetailIndex(); });
 </script>
 
 <template>
   <div>
     <div class="page-head">
       <h1>规格检查</h1>
-      <p>确定性规则 14 条（可复现）+ 语义建议（suggestion，带 confidence，不阻断）+ 三组重放预检</p>
+      <p>确定性规则（可复现）+ 离线启发式建议（不阻断）+ 三组重放预检</p>
       <div class="spacer"></div>
       <div class="seg">
         <button :class="{ on: levelFilter === 'all' }" @click="levelFilter = 'all'">全部 {{ issues.length }}</button>
-        <button :class="{ on: levelFilter === 'error' }" @click="levelFilter = 'error'">红 {{ workspace.summary.lint.red }}</button>
-        <button :class="{ on: levelFilter === 'warn' }" @click="levelFilter = 'warn'">黄 {{ workspace.summary.lint.yellow }}</button>
-        <button :class="{ on: levelFilter === 'suggestion' }" @click="levelFilter = 'suggestion'">建议 {{ workspace.summary.lint.suggest }}</button>
+        <button :class="{ on: levelFilter === 'error' }" @click="levelFilter = 'error'">红 {{ levelCounts.error }}</button>
+        <button :class="{ on: levelFilter === 'warn' }" @click="levelFilter = 'warn'">黄 {{ levelCounts.warn }}</button>
+        <button :class="{ on: levelFilter === 'suggestion' }" @click="levelFilter = 'suggestion'">建议 {{ levelCounts.suggestion }}</button>
+        <button :class="{ on: levelFilter === 'info' }" @click="levelFilter = 'info'">信息 {{ levelCounts.info }}</button>
       </div>
     </div>
 
@@ -134,9 +177,9 @@ onMounted(load);
             <div class="issue-head">
               <span class="rule-id mono">{{ i.ruleId }}</span>
               <span class="level-text">{{ levelLabel(i.level) }}</span>
-              <span v-if="i.confidence" class="chip y">confidence {{ i.confidence }}</span>
+              <span v-if="i.level === 'suggestion'" class="chip y">启发式建议</span>
               <span class="spacer"></span>
-              <a class="target-link mono" @click="router.push(`/entity/${issueEntity(i)}`)">{{ i.target }}</a>
+              <a class="target-link mono" :title="`跳转到 ${targetRoute(i)}`" @click="router.push(targetRoute(i))">{{ i.target }}</a>
             </div>
             <div class="issue-msg">{{ i.message }}</div>
             <div class="issue-actions">
@@ -152,8 +195,19 @@ onMounted(load);
                 />
                 <span class="muted">语义建议不提供一键修复</span>
               </template>
+              <template v-else-if="i.fixable && i.ruleId === 'R-SYNC-01'">
+                <IntentButton
+                  intent="replay-entity"
+                  :entity="issueEntity(i)"
+                  :stack="fixStack(i)"
+                  :label="`重放并重新同步 ${issueEntity(i)}`"
+                  size="tiny"
+                  type="warning"
+                  confirm-text="将通过重放该实体更新实现并重新写入 @specHash，是否继续？"
+                />
+              </template>
               <template v-else-if="i.fixable">
-                <IntentButton intent="lint-fix" :entity="issueEntity(i)" :label="'只修复 ' + i.ruleId" size="tiny" type="warning" />
+                <span class="muted">该规则暂不支持一键修复</span>
               </template>
             </div>
             <div v-if="noteOpen === i.target" class="note-form">
@@ -236,14 +290,14 @@ onMounted(load);
         </div>
 
         <div class="card card-pad" style="margin-top: 14px">
-          <div class="card-title"><b>语义建议（S-*）</b><small>{{ suggestions.length }} 条</small></div>
+          <div class="card-title"><b>启发式建议（S-*）</b><small>{{ suggestions.length }} 条</small></div>
           <div v-if="!suggestions.length" class="muted">暂无建议</div>
           <div v-for="(i, k) in suggestions" :key="k" class="sug-item">
-            <div><span class="rule-id mono">{{ i.ruleId }}</span> <span class="chip y">confidence {{ i.confidence }}</span></div>
+            <div><span class="rule-id mono">{{ i.ruleId }}</span> <span class="chip y">启发式建议</span></div>
             <div style="margin-top: 3px">{{ i.message }}</div>
           </div>
           <div class="divider"></div>
-          <div class="muted">确定性规则 {{ deterministic.length }} 条结果；确定性层与语义层严格分离（rules/* → ctx 纯函数）。</div>
+          <div class="muted">确定性规则结果 {{ deterministic.length }} 条；以下建议来自离线启发式规则，不阻断流程，也不代表模型置信度。</div>
         </div>
       </div>
     </div>

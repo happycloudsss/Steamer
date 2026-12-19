@@ -1,6 +1,7 @@
 import { reactive } from 'vue';
 import { apiGet, apiDelete, apiPost } from '@/api/client';
 import { connectSse, onSse, onSseConnected } from '@/api/events';
+import { loadDetailIndex } from '@/stores/details';
 
 export interface Summary {
   empty: boolean;
@@ -24,12 +25,17 @@ export const workspace = reactive({
   } as Summary,
   drafts: [] as any[],
   git: { repo: false, ok: false, clean: true, output: '', specsChanged: false },
-  dataSource: (localStorage.getItem('steamer.dataSource') as 'live' | 'snapshot') || 'live',
   sseConnected: false,
   updatedFlash: false,
   loading: false,
   dirtyVersion: 0,
+  // 最近一次索引刷新失败的持久错误（成功刷新后清空）
+  indexRefreshError: '',
 });
+
+export function setIndexRefreshError(reason: string): void {
+  workspace.indexRefreshError = String(reason ?? '').trim();
+}
 
 let flashTimer: any;
 let started = false;
@@ -78,6 +84,7 @@ export function applyIndexUpdated(payload: any): void {
     if (d?.drafts) workspace.drafts = d.drafts;
     if (g) workspace.git = g;
   });
+  void loadDetailIndex(true);
 }
 
 export function initWorkspaceStream(): void {
@@ -87,7 +94,15 @@ export function initWorkspaceStream(): void {
   onSseConnected(v => { workspace.sseConnected = v; });
   onSse('index.updated', payload => applyIndexUpdated(payload));
   onSse('task.done', () => {
-    apiGet('/api/manifest/summary').then(s => { workspace.summary.runningTasks = s.runningTasks; }).catch(() => {});
+    // 任务完成：刷新任务数、草稿数（侧栏）与 detail 索引
+    Promise.all([
+      apiGet('/api/manifest/summary').catch(() => null),
+      apiGet('/api/sandbox/drafts').catch(() => null),
+    ]).then(([s, d]) => {
+      if (s) workspace.summary.runningTasks = (s as any).runningTasks ?? 0;
+      if (d?.drafts) workspace.drafts = d.drafts;
+      void loadDetailIndex(true);
+    });
   });
   onSse('task.progress', () => { /* page-local */ });
   // 聚焦兜底：SSE 断开/漏事件时比较 indexVersion
@@ -102,11 +117,6 @@ export function initWorkspaceStream(): void {
       }
     } catch { /* ignore */ }
   });
-}
-
-export function setDataSource(v: 'live' | 'snapshot'): void {
-  workspace.dataSource = v;
-  localStorage.setItem('steamer.dataSource', v);
 }
 
 export async function cleanupDrafts(): Promise<number> {
@@ -125,6 +135,7 @@ export async function openFolder(path: string): Promise<void> {
   await apiPost('/api/workspace/open', { path });
   workspace.dirtyVersion++;
   await reloadWorkspace();
+  void loadDetailIndex(true);
 }
 
 export function formatRelativeTime(iso?: string): string {

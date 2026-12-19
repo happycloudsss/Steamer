@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { VueFlow, MarkerType } from '@vue-flow/core';
-import '@vue-flow/core/dist/style.css';
-import '@vue-flow/core/dist/theme-default.css';
 import { NButton, NInput, NModal, NSelect } from 'naive-ui';
 import { apiGet, apiPost } from '@/api/client';
 import { workspace } from '@/stores/workspace';
 import DiffConfirmModal from '@/components/DiffConfirmModal.vue';
+import StateMachineGraph from '@/components/StateMachineGraph.vue';
 import { layoutGraph } from '@/utils/graphLayout';
+import { baseTransitionKey, transitionKeys } from '@/utils/stateMachine';
 import { message } from '@/ui';
 
 const route = useRoute();
@@ -22,12 +21,11 @@ const states = ref<{ name: string; kind?: string }[]>([]);
 const initial = ref('');
 const transitions = ref<{ action: string; from: string; to: string; guard?: string; raises?: string[] }[]>([]);
 
-const nodes = ref<any[]>([]);
-const edges = ref<any[]>([]);
 const positions = reactive<Record<string, { x: number; y: number }>>({});
 const selectedNodeId = ref<string | null>(null);
 const selectedEdgeId = ref<string | null>(null);
 const layoutBusy = ref(false);
+const graphRef = ref<any>(null);
 
 const preview = ref<any | null>(null);
 const previewShow = ref(false);
@@ -39,19 +37,44 @@ const exportTab = ref<'mermaid' | 'matrix'>('mermaid');
 const newStateName = ref('');
 const newTrans = reactive({ action: '', from: '', to: '', guard: '', raises: '' });
 
+const edgeKeys = computed(() => transitionKeys(transitions.value));
+
 const validationIssues = computed(() => {
-  const out: { level: 'error' | 'warn'; msg: string; ref?: string; kind?: 'state' | 'edge' }[] = [];
+  const out: { level: 'error' | 'warn'; msg: string; ref?: string; refs?: string[]; kind?: 'state' | 'edge' }[] = [];
   const seen = new Set<string>();
   for (const s of states.value) {
     if (seen.has(s.name)) out.push({ level: 'error', msg: `重名状态：${s.name}（R-DUP-01）`, ref: s.name, kind: 'state' });
     seen.add(s.name);
   }
-  const actionSeen = new Set<string>();
-  for (const t of transitions.value) {
-    if (actionSeen.has(t.action)) out.push({ level: 'error', msg: `重名转移：${t.action}（R-DUP-01）`, ref: t.action, kind: 'edge' });
-    actionSeen.add(t.action);
-    if (!seen.has(t.from)) out.push({ level: 'error', msg: `${t.action}: from 状态不存在（${t.from}）（R-STATE-01）`, ref: t.action, kind: 'edge' });
-    if (!seen.has(t.to)) out.push({ level: 'error', msg: `${t.action}: to 状态不存在（${t.to}）（R-STATE-01）`, ref: t.action, kind: 'edge' });
+  const keys = edgeKeys.value;
+
+  const groups = new Map<string, { t: any; key: string; idx: number }[]>();
+  transitions.value.forEach((t, idx) => {
+    const key = keys[idx];
+    if (!seen.has(t.from)) out.push({ level: 'error', msg: `${t.action}: from 状态不存在（${t.from}）（R-STATE-01）`, ref: key, kind: 'edge' });
+    if (!seen.has(t.to)) out.push({ level: 'error', msg: `${t.action}: to 状态不存在（${t.to}）（R-STATE-01）`, ref: key, kind: 'edge' });
+    const base = baseTransitionKey(t);
+    const list = groups.get(base) ?? [];
+    list.push({ t, key, idx });
+    groups.set(base, list);
+  });
+  for (const list of groups.values()) {
+    if (list.length <= 1) continue;
+    const tos = [...new Set(list.map(x => x.t.to))];
+    const refs = list.map(x => x.key);
+    if (tos.length > 1) {
+      out.push({
+        level: 'error',
+        msg: `转移冲突：${list[0].t.from}.${list[0].t.action} 同时指向 ${tos.join(' / ')}（R-DUP-01）`,
+        ref: refs[0], refs, kind: 'edge',
+      });
+    } else {
+      out.push({
+        level: 'error',
+        msg: `重名转移：${list[0].t.from}.${list[0].t.action} → ${list[0].t.to}（R-DUP-01）`,
+        ref: refs[0], refs, kind: 'edge',
+      });
+    }
   }
   if (!initial.value) out.push({ level: 'error', msg: '未指定初始状态' });
   else if (!seen.has(initial.value)) out.push({ level: 'error', msg: `初始状态不存在：${initial.value}` });
@@ -71,19 +94,28 @@ const validationIssues = computed(() => {
 });
 
 const errorStateNames = computed(() => new Set(validationIssues.value.filter(i => i.kind === 'state' && i.ref).map(i => i.ref!)));
-const errorEdgeActions = computed(() => new Set(validationIssues.value.filter(i => i.kind === 'edge' && i.ref).map(i => i.ref!)));
+const errorEdgeKeys = computed(() => {
+  const set = new Set<string>();
+  for (const i of validationIssues.value) {
+    if (i.kind !== 'edge') continue;
+    if (i.ref) set.add(i.ref);
+    for (const r of i.refs ?? []) set.add(r);
+  }
+  return set;
+});
+const errorStateList = computed(() => [...errorStateNames.value]);
+const errorEdgeList = computed(() => [...errorEdgeKeys.value]);
 
-const paneRef = ref<any>(null);
-function onPaneReady(pane: any) {
-  paneRef.value = pane;
-  setTimeout(() => { try { pane.fitView({ padding: 0.2 }); } catch { /* ignore */ } }, 60);
-}
-function fitCanvas() { try { paneRef.value?.fitView({ padding: 0.2 }); } catch { /* ignore */ } }
-function zoomIn() { try { paneRef.value?.zoomIn({ duration: 150 }); } catch { /* ignore */ } }
-function zoomOut() { try { paneRef.value?.zoomOut({ duration: 150 }); } catch { /* ignore */ } }
+function fitCanvas() { graphRef.value?.fitCanvas?.(); }
+function zoomIn() { graphRef.value?.zoomIn?.(); }
+function zoomOut() { graphRef.value?.zoomOut?.(); }
 
 const selectedNode = computed(() => states.value.find(s => s.name === selectedNodeId.value));
-const selectedTrans = computed(() => transitions.value.find(t => t.action === selectedEdgeId.value));
+const selectedTrans = computed(() => {
+  const keys = edgeKeys.value;
+  const idx = transitions.value.findIndex((_, i) => keys[i] === selectedEdgeId.value);
+  return idx >= 0 ? transitions.value[idx] : undefined;
+});
 
 async function load() {
   loading.value = true;
@@ -107,78 +139,42 @@ async function load() {
   }
 }
 
-function buildGraphElements() {
-  nodes.value = states.value.map(s => {
-    const isInitial = s.name === initial.value;
-    const isFinal = s.kind === 'final';
-    const isErr = errorStateNames.value.has(s.name);
-    const isSel = selectedNodeId.value === s.name;
-    return {
-      id: s.name,
-      position: positions[s.name] ?? { x: 0, y: 0 },
-      data: { label: s.name },
-      label: s.name,
-      style: {
-        width: '148px',
-        borderRadius: '22px',
-        border: `${isSel ? 2.5 : 1.5}px ${isErr ? 'dashed' : 'solid'} ${isErr ? 'var(--orange)' : (isSel ? 'var(--blue)' : (isFinal ? 'var(--green)' : (isInitial ? 'var(--blue)' : '#C5CCDB')))}`,
-        background: isErr ? '#FFF7EC' : (isFinal ? '#F2FBF6' : (isInitial ? '#F2F7FF' : '#fff')),
-        color: '#1F2329',
-        fontSize: '12px',
-        fontWeight: 600,
-        boxShadow: isSel ? '0 0 0 3px rgba(43,127,255,.16)' : '0 1px 3px rgba(20,30,60,.07)',
-      },
-    };
-  });
-  edges.value = transitions.value.map(t => {
-    const isErr = errorEdgeActions.value.has(t.action);
-    const isSel = selectedEdgeId.value === t.action;
-    const color = isErr ? '#D03050' : (isSel ? '#2B7FFF' : '#7D8AA5');
-    return {
-      id: t.action,
-      source: t.from,
-      target: t.to,
-      label: `${t.action}${t.guard ? ' [' + t.guard + ']' : ''}`,
-      data: { action: t.action },
-      type: 'default',
-      animated: isSel,
-      style: { stroke: color, strokeWidth: isSel ? 2.4 : 1.6, strokeDasharray: isErr ? '5 4' : undefined },
-      labelStyle: { fill: color, fontSize: 10.5, fontWeight: 600 },
-      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
-      markerEnd: { type: MarkerType.ArrowClosed, color, width: 15, height: 15 },
-    };
-  });
-}
-
 async function autoLayout() {
   layoutBusy.value = true;
   try {
+    const stateNames = new Set(states.value.map(s => s.name));
+    const layoutEdges = transitions.value
+      .filter(t => t.from !== t.to && stateNames.has(t.from) && stateNames.has(t.to))
+      .map((t, i) => ({ id: `${t.action}-${i}`, source: t.from, target: t.to }));
     const pos = await layoutGraph(
       states.value.map(s => ({ id: s.name, width: 148, height: 44 })),
-      transitions.value.map((t, i) => ({ id: `${t.action}-${i}`, source: t.from, target: t.to })),
-      { direction: 'RIGHT', spacing: 52 },
+      layoutEdges,
+      { direction: 'RIGHT', spacing: 64, layerSpacing: 120 },
     );
-    for (const [k, v] of Object.entries(pos)) positions[k] = v;
+    for (const [k, v] of Object.entries(pos)) {
+      if (stateNames.has(k)) positions[k] = { x: v.x, y: v.y };
+    }
+    await nextTick();
+    graphRef.value?.fitCanvas?.();
   } finally {
     layoutBusy.value = false;
   }
-  buildGraphElements();
 }
 
-function onNodeClick(ev: any) {
-  selectedNodeId.value = ev?.node?.id ?? null;
+function onSelectNode(id: string) {
+  selectedNodeId.value = id;
   selectedEdgeId.value = null;
-  buildGraphElements();
 }
-function onEdgeClick(ev: any) {
-  selectedEdgeId.value = ev?.edge?.id ?? null;
+function onSelectEdge(key: string) {
+  selectedEdgeId.value = key;
   selectedNodeId.value = null;
-  buildGraphElements();
 }
-function onPaneClick() {
+function onSelectBlank() {
   selectedNodeId.value = null;
   selectedEdgeId.value = null;
-  buildGraphElements();
+}
+function onNodeMoved({ id, x, y }: { id: string; x: number; y: number }) {
+  positions[id] = { x, y };
 }
 
 function uniqueAction(): string {
@@ -186,14 +182,13 @@ function uniqueAction(): string {
   while (transitions.value.some(t => t.action === `Action${i}`)) i++;
   return `Action${i}`;
 }
-function onConnect(conn: any) {
-  if (!conn?.source || !conn?.target) return;
+function onConnect({ source, target }: { source: string; target: string }) {
+  if (!source || !target) return;
   const action = uniqueAction();
-  transitions.value.push({ action, from: conn.source, to: conn.target, guard: undefined, raises: undefined });
-  selectedEdgeId.value = action;
+  transitions.value.push({ action, from: source, to: target, guard: undefined, raises: undefined });
+  selectedEdgeId.value = edgeKeys.value[transitions.value.length - 1] ?? null;
   selectedNodeId.value = null;
-  buildGraphElements();
-  message.info(`已创建转移 ${action}：${conn.source} → ${conn.target}，可在右侧编辑 guard/raises`);
+  message.info(`已创建转移 ${action}：${source} → ${target}，可在右侧编辑 guard/raises`);
 }
 
 function addState() {
@@ -209,7 +204,6 @@ function addState() {
   positions[n] = { x: maxX + 200, y: maxY + 30 };
   selectedNodeId.value = n;
   selectedEdgeId.value = null;
-  buildGraphElements();
 }
 function deleteSelectedNode() {
   if (!selectedNode.value) return;
@@ -220,14 +214,12 @@ function deleteSelectedNode() {
   delete positions[n];
   if (initial.value === n) initial.value = states.value[0]?.name ?? '';
   selectedNodeId.value = null;
-  buildGraphElements();
 }
 function setInitial() {
   if (!selectedNode.value) return;
   initial.value = selectedNode.value.name;
   const s = states.value.find(x => x.name === initial.value);
   if (s && !s.kind) s.kind = 'initial';
-  buildGraphElements();
 }
 function renameSelectedNode(newName: string) {
   const s = selectedNode.value;
@@ -245,29 +237,56 @@ function renameSelectedNode(newName: string) {
   positions[n] = positions[old] ?? { x: 0, y: 0 };
   delete positions[old];
   selectedNodeId.value = n;
-  buildGraphElements();
 }
+function refreshSelectedEdge(target: any) {
+  const idx = transitions.value.indexOf(target);
+  if (idx >= 0) selectedEdgeId.value = edgeKeys.value[idx] ?? null;
+}
+
+function editSelectedTransAction(v: string) {
+  const t = selectedTrans.value;
+  if (!t) return;
+  const action = v.trim();
+  if (!action) return;
+  t.action = action;
+  refreshSelectedEdge(t);
+}
+function editSelectedTransFrom(v: string) {
+  const t = selectedTrans.value;
+  if (!t) return;
+  t.from = v;
+  refreshSelectedEdge(t);
+}
+function editSelectedTransTo(v: string) {
+  const t = selectedTrans.value;
+  if (!t) return;
+  t.to = v;
+  refreshSelectedEdge(t);
+}
+
 function deleteSelectedEdge() {
   if (!selectedTrans.value) return;
-  const action = selectedTrans.value.action;
-  transitions.value = transitions.value.filter(t => t.action !== action);
+  const idx = transitions.value.indexOf(selectedTrans.value);
+  if (idx >= 0) transitions.value.splice(idx, 1);
   selectedEdgeId.value = null;
-  buildGraphElements();
 }
 
 function addTransitionFromForm() {
   const f = newTrans;
   if (!f.action.trim() || !f.from || !f.to) { message.warning('action / from / to 必填'); return; }
-  if (transitions.value.some(t => t.action === f.action.trim())) { message.warning('action 重名'); return; }
+  const action = f.action.trim();
+  if (transitions.value.some(t => t.from === f.from && t.action === action)) {
+    message.warning('该 from 下已存在同名 action 的转移');
+    return;
+  }
   transitions.value.push({
-    action: f.action.trim(), from: f.from, to: f.to,
+    action, from: f.from, to: f.to,
     guard: f.guard.trim() || undefined,
     raises: f.raises.trim() ? f.raises.split(/[,，]/).map(s => s.trim()).filter(Boolean) : undefined,
   });
-  selectedEdgeId.value = f.action.trim();
+  selectedEdgeId.value = edgeKeys.value[transitions.value.length - 1] ?? null;
   selectedNodeId.value = null;
   f.action = ''; f.guard = ''; f.raises = '';
-  buildGraphElements();
 }
 
 const stateOptions = computed(() => states.value.map(s => ({ label: s.name, value: s.name })));
@@ -323,9 +342,6 @@ async function confirmCommit() {
 }
 
 watch(() => workspace.dirtyVersion, () => { /* 外部刷新由 load 手动触发，避免丢失未提交编辑 */ });
-watch(nodes, (ns) => {
-  for (const n of ns ?? []) if (n.position) positions[n.id] = { x: n.position.x, y: n.position.y };
-}, { deep: true });
 watch(() => route.params.name, load);
 onMounted(load);
 </script>
@@ -346,7 +362,7 @@ onMounted(load);
     <div v-else class="sm-layout">
       <div class="card canvas-card">
         <div class="toolbar">
-          <NButton size="tiny" secondary :loading="layoutBusy" @click="autoLayout">自动布局（elkjs）</NButton>
+          <NButton size="tiny" secondary :loading="layoutBusy" @click="autoLayout">自动布局</NButton>
           <NButton size="tiny" secondary @click="fitCanvas">缩放适配</NButton>
           <NButton size="tiny" secondary @click="zoomIn">＋</NButton>
           <NButton size="tiny" secondary @click="zoomOut">－</NButton>
@@ -360,19 +376,21 @@ onMounted(load);
           <NButton size="small" type="primary" @click="applyToSpec">应用到规格（diff 确认）</NButton>
         </div>
         <div class="canvas">
-          <VueFlow
-            v-model:nodes="nodes"
-            v-model:edges="edges"
-            :nodes-connectable="true"
-            :elements-selectable="true"
-            :fit-view-on-init="false"
-            :min-zoom="0.3"
-            :max-zoom="1.8"
-            @node-click="onNodeClick"
-            @edge-click="onEdgeClick"
-            @pane-click="onPaneClick"
+          <StateMachineGraph
+            ref="graphRef"
+            :states="states"
+            :transitions="transitions"
+            :initial="initial"
+            :selected-node-id="selectedNodeId"
+            :selected-edge-id="selectedEdgeId"
+            :error-states="errorStateList"
+            :error-edges="errorEdgeList"
+            :positions="positions"
+            @select-node="onSelectNode"
+            @select-edge="onSelectEdge"
+            @select-blank="onSelectBlank"
             @connect="onConnect"
-            @pane-ready="onPaneReady"
+            @node-moved="onNodeMoved"
           />
           <div class="canvas-hint">拖动节点调整位置 · 从节点边缘连接点拖到目标节点建立转移 · 选中节点/连线后在右侧编辑</div>
         </div>
@@ -394,7 +412,7 @@ onMounted(load);
                 :options="[
                   { label: '普通', value: 'normal' }, { label: '终态 final', value: 'final' }, { label: '挂起 suspended', value: 'suspended' },
                 ]"
-                @update:value="(v: string) => { selectedNode!.kind = v === 'normal' ? (selectedNode!.name === initial ? 'initial' : undefined) : v; buildGraphElements(); }"
+                @update:value="(v: string) => { selectedNode!.kind = v === 'normal' ? (selectedNode!.name === initial ? 'initial' : undefined) : v;  }"
               />
             </div>
             <div class="field">
@@ -409,19 +427,20 @@ onMounted(load);
           <template v-else-if="selectedTrans">
             <div class="field">
               <label>action</label>
-              <NInput :value="selectedTrans.action" size="small" @update:value="(v: string) => { const old = selectedTrans!.action; if (!v.trim()) return; if (transitions.some(t => t.action === v.trim() && t !== selectedTrans)) { message.warning('action 重名'); return; } selectedTrans!.action = v.trim(); selectedEdgeId = v.trim(); void old; buildGraphElements(); }" />
+              <NInput :value="selectedTrans.action" size="small" @update:value="editSelectedTransAction" />
+              <div class="muted" style="margin-top: 3px">唯一键为 from + action；同一 action 可用于不同 from。</div>
             </div>
             <div class="field">
               <label>from → to</label>
               <div class="row" style="gap: 6px">
-                <NSelect size="small" :value="selectedTrans.from" :options="stateOptions" style="flex:1" @update:value="(v: string) => { selectedTrans!.from = v; buildGraphElements(); }" />
+                <NSelect size="small" :value="selectedTrans.from" :options="stateOptions" style="flex:1" @update:value="editSelectedTransFrom" />
                 <span>→</span>
-                <NSelect size="small" :value="selectedTrans.to" :options="stateOptions" style="flex:1" @update:value="(v: string) => { selectedTrans!.to = v; buildGraphElements(); }" />
+                <NSelect size="small" :value="selectedTrans.to" :options="stateOptions" style="flex:1" @update:value="editSelectedTransTo" />
               </div>
             </div>
             <div class="field">
               <label>guard（守卫表达式）</label>
-              <NInput :value="selectedTrans.guard ?? ''" size="small" placeholder="例如 qty <= plannedQty" @update:value="(v: string) => { selectedTrans!.guard = v.trim() || undefined; buildGraphElements(); }" />
+              <NInput :value="selectedTrans.guard ?? ''" size="small" placeholder="例如 qty <= plannedQty" @update:value="(v: string) => { selectedTrans!.guard = v.trim() || undefined;  }" />
             </div>
             <div class="field">
               <label>raises（领域事件，逗号分隔）</label>
@@ -429,7 +448,7 @@ onMounted(load);
                 :value="(selectedTrans.raises ?? []).join(', ')"
                 size="small"
                 placeholder="例如 LotCompleted"
-                @update:value="(v: string) => { selectedTrans!.raises = v.trim() ? v.split(/[,，]/).map(x => x.trim()).filter(Boolean) : undefined; buildGraphElements(); }"
+                @update:value="(v: string) => { selectedTrans!.raises = v.trim() ? v.split(/[,，]/).map(x => x.trim()).filter(Boolean) : undefined;  }"
               />
             </div>
             <NButton size="tiny" type="error" secondary @click="deleteSelectedEdge">删除此转移</NButton>
@@ -438,7 +457,7 @@ onMounted(load);
 
           <div class="divider"></div>
           <div class="card-title"><b>新增转移</b></div>
-          <div class="field"><NInput v-model:value="newTrans.action" size="small" placeholder="action（唯一）" /></div>
+          <div class="field"><NInput v-model:value="newTrans.action" size="small" placeholder="action（同一 from 下唯一）" /></div>
           <div class="row" style="gap: 6px; margin-bottom: 7px">
             <NSelect v-model:value="newTrans.from" size="small" :options="stateOptions" placeholder="from" style="flex: 1" />
             <span>→</span>
@@ -475,11 +494,11 @@ onMounted(load);
       </template>
       <template v-else>
         <table class="data-table">
-          <thead><tr><th>from \ action</th><th v-for="t in transitions" :key="t.action">{{ t.action }}<div class="muted">→ {{ t.to }}</div></th></tr></thead>
+          <thead><tr><th>from \ action</th><th v-for="(t, i) in transitions" :key="edgeKeys[i]">{{ t.action }}<div class="muted">{{ t.from }} → {{ t.to }}</div></th></tr></thead>
           <tbody>
             <tr v-for="s in states" :key="s.name">
               <th>{{ s.name }}{{ s.name === initial ? '（初始）' : '' }}</th>
-              <td v-for="t in transitions" :key="t.action">{{ t.from === s.name ? '●' : '' }}</td>
+              <td v-for="(t, i) in transitions" :key="edgeKeys[i]">{{ t.from === s.name ? '●' : '' }}</td>
             </tr>
           </tbody>
         </table>
@@ -497,8 +516,7 @@ onMounted(load);
 .toolbar { display: flex; align-items: center; gap: 7px; padding: 9px 11px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .toolbar .sep { width: 1px; height: 16px; background: var(--line); margin: 0 2px; }
 .canvas { position: relative; height: calc(100vh - 250px); min-height: 460px; background: radial-gradient(circle, #EDF0F5 1px, transparent 1px); background-size: 18px 18px; }
-.canvas :deep(.vue-flow) { background: transparent; }
-.canvas-hint { position: absolute; left: 10px; bottom: 8px; font-size: 10.5px; color: var(--t3); background: rgba(255,255,255,.86); padding: 2px 7px; border-radius: 4px; pointer-events: none; }
+.canvas-hint { position: absolute; left: 10px; bottom: 8px; z-index: 3; font-size: 10.5px; color: var(--t3); background: rgba(255,255,255,.86); padding: 2px 7px; border-radius: 4px; pointer-events: none; }
 .side-panel { min-width: 0; }
 .field { margin-bottom: 8px; }
 .field label { display: block; font-size: 10.5px; color: var(--t3); margin-bottom: 3px; }

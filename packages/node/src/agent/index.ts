@@ -1,40 +1,24 @@
 import { registerAdapter, getAdapter, hasAdapter } from './adapter.js';
 import { ZcodeAdapter } from './zcode.js';
 import { MockAdapter } from './mock.js';
-import { readProjectConfig } from '../projectConfig.js';
 
-let inited = false;
-
+/** 注册默认适配器：不读取模块初始化时的 cwd 配置；zcode 每次 invoke 按当前工作区配置构造参数（E1） */
 export function ensureDefaultAdapters(): void {
-  if (inited) return;
-  inited = true;
-  if (!hasAdapter('zcode')) {
-    const cfg = readProjectConfigSafe();
-    registerAdapter(new ZcodeAdapter({
-      bin: cfg?.bin ?? 'zcode',
-      mode: cfg?.mode ?? 'yolo',
-      outputFormat: cfg?.outputFormat ?? 'stream-json',
-      timeoutMs: cfg?.timeoutMs ?? 600000,
-      packetAsFile: cfg?.packetAsFile ?? true,
-    }));
-  }
+  if (!hasAdapter('zcode')) registerAdapter(new ZcodeAdapter());
   if (!hasAdapter('mock')) registerAdapter(new MockAdapter());
-}
-
-let cachedCfg: any;
-function readProjectConfigSafe() {
-  if (cachedCfg) return cachedCfg;
-  try { cachedCfg = readProjectConfig(process.cwd()).cli; } catch { cachedCfg = undefined; }
-  return cachedCfg;
 }
 
 export * from './types.js';
 export * from './adapter.js';
-export { ZcodeAdapter, parseSessionId } from './zcode.js';
+export {
+  ZcodeAdapter, parseSessionId, buildZcodeArgs, resolveZcodeConfig, snapshotGitChanges, diffGitSnapshots,
+  resolveCliBinary, parseWindowsShim, checkCliHealth,
+  snapshotFsChanges, diffFsSnapshots, mergeChangedFiles, FS_WATCH_DIRS,
+} from './zcode.js';
 export { MockAdapter } from './mock.js';
 export { buildPacket, constraintsFor, outputFor, validatePacket } from './packet.js';
 export { STABLE_SYSTEM_HEAD } from './cacheHead.js';
-export { startIntent, runIntent, shouldResume } from './runner.js';
+export { startIntent, runIntent, shouldResume, cancelTask } from './runner.js';
 export { writeback, ensureSpecHashStamp } from './writeback.js';
 export * from './sessions.js';
 export { getAdapter, registerAdapter, hasAdapter };

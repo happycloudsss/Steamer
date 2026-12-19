@@ -3,6 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { apiGet } from '@/api/client';
 import { highlightCode } from '@/utils/highlight';
+import { renderMarkdown } from '@/utils/markdown';
+import { loadDetailIndex, resolveUiDetailName } from '@/stores/details';
 import StatusDot from '@/components/StatusDot.vue';
 import IntentButton from '@/components/IntentButton.vue';
 import EmptyState from '@/components/EmptyState.vue';
@@ -20,7 +22,17 @@ async function loadSemantic() {
   }
 }
 watch(() => uiDetails.value.map(d => d.name).join(','), loadSemantic);
-onMounted(loadSemantic);
+onMounted(() => {
+  loadSemantic();
+  loadDetailIndex();
+});
+
+const draftDetailName = computed(() => resolveUiDetailName(props.entity));
+
+function presentationHtml(raw: unknown): string {
+  const text = String(raw ?? '').replace(/^##[^\n]*\n?/, '');
+  return renderMarkdown(text);
+}
 </script>
 
 <template>
@@ -31,10 +43,10 @@ onMounted(loadSemantic);
         <span class="chip g">交互语义层=规范</span>
         <span class="chip y">呈现层=框架相关，重放时允许重新诠释</span>
       </div>
-      <IntentButton intent="revise-detail" :entity="entity" :detail="uiDetails[activeIdx]?.name ?? `${entity.toLowerCase()}-ui`" label="让 AI 修订 UI detail" size="small" type="info" />
+      <IntentButton intent="revise-detail" :entity="entity" :detail="uiDetails[activeIdx]?.name ?? draftDetailName" label="让 AI 修订 UI detail" size="small" type="info" />
     </div>
     <EmptyState v-if="!uiDetails.length" title="缺 UI design detail" description="可在 specs 标 ui:false 豁免，或让 AI 起草">
-      <div style="margin-top: 8px"><IntentButton intent="revise-detail" :entity="entity" :detail="`${entity.toLowerCase()}-ui`" label="让 AI 起草 UI design detail" size="small" /></div>
+      <div style="margin-top: 8px"><IntentButton intent="revise-detail" :entity="entity" :detail="draftDetailName" label="让 AI 起草 UI design detail" size="small" /></div>
     </EmptyState>
     <template v-else>
       <div class="detail-tabs">
@@ -58,7 +70,7 @@ onMounted(loadSemantic);
           </div>
           <div class="card card-pad">
             <div class="card-title"><b>呈现层（框架相关）</b><small>非契约；重放时允许重新诠释</small></div>
-            <div class="md-body" v-html="(d.layers?.presentation ?? '').replace(/^##[^\n]*\n?/, '').replace(/\n/g, '<br>')"></div>
+            <div class="md-body" v-html="presentationHtml(d.layers?.presentation)"></div>
             <div class="divider"></div>
             <div class="muted">摘要：{{ d.summary || '—' }}</div>
             <div v-if="d.tension" class="tension">张力：{{ d.tension }}</div>

@@ -11,6 +11,18 @@ export interface StageRecord {
   updatedAt?: string;
 }
 
+export interface ImplSource {
+  path: string;
+  content: string;
+  stack: string;
+  side: 'backend' | 'frontend';
+  mtime?: string;
+  specHashAtGen?: string;
+  declaredEntity?: string;
+  declaredCoverage?: { commands?: string[]; invariants?: string[] };
+  testResult?: { total: number; passed: number; lastRunAt?: string };
+}
+
 export interface ImplRecord {
   side: 'backend' | 'frontend';
   stack: Stack;

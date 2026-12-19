@@ -7,6 +7,41 @@ const nodeRequire = createRequire(import.meta.url);
 const { DatabaseSync } = nodeRequire('node:sqlite') as typeof import('node:sqlite');
 type DatabaseSync = InstanceType<typeof DatabaseSync>;
 
+/** 当前进程内真正活跃的任务（用于区分运行中与崩溃/重启残留的孤儿会话） */
+const activeSessionIds = new Set<string>();
+
+export function markSessionActive(id: string): void {
+  activeSessionIds.add(id);
+}
+
+export function markSessionInactive(id: string): void {
+  activeSessionIds.delete(id);
+}
+
+export function isSessionActive(id: string): boolean {
+  return activeSessionIds.has(id);
+}
+
+/** 清理孤儿 running 会话：无活跃进程/重启残留 → interrupted（E7） */
+export function cleanupOrphanSessions(root: string): number {
+  const db = openSessionsDb(root);
+  try {
+    const rows = db.prepare("SELECT id FROM sessions WHERE status='running'").all() as { id: string }[];
+    if (!rows.length) return 0;
+    const now = new Date().toISOString();
+    let n = 0;
+    for (const r of rows) {
+      if (activeSessionIds.has(r.id)) continue;
+      db.prepare('UPDATE sessions SET status=?, updated_at=? WHERE id=?').run('interrupted', now, r.id);
+      const seqRow = db.prepare('SELECT COALESCE(MAX(seq),0)+1 AS seq FROM task_logs WHERE task_id=?').get(r.id) as any;
+      db.prepare('INSERT INTO task_logs(task_id,seq,line,created_at) VALUES(?,?,?,?)')
+        .run(r.id, Number(seqRow?.seq ?? 1), '任务中断（服务重启或无活跃进程）', now);
+      n++;
+    }
+    return n;
+  } finally { db.close(); }
+}
+
 /**
  * 会话与调用日志存储（语义独立于索引；使用独立 .steamer/sessions.db，
  * 确保 refresh 是 index.db 唯一写入者，同时保持附录 B 的 sessions/invocation_log 结构）。
@@ -25,7 +60,8 @@ export function openSessionsDb(root: string): DatabaseSync {
       entity_name TEXT,
       status TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      params_json TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
     CREATE TABLE IF NOT EXISTS invocation_log (
@@ -49,21 +85,44 @@ export function openSessionsDb(root: string): DatabaseSync {
       PRIMARY KEY (task_id, seq)
     );
   `);
+  // N18：旧库迁移，补 params_json 列
+  const cols = db.prepare('PRAGMA table_info(sessions)').all() as { name?: string }[];
+  if (!cols.some(c => String(c.name ?? '').toLowerCase() === 'params_json')) {
+    db.exec('ALTER TABLE sessions ADD COLUMN params_json TEXT');
+  }
   return db;
+}
+
+function serializeParams(params?: Record<string, unknown>): string | null {
+  if (!params || typeof params !== 'object') return null;
+  if (!Object.keys(params).length) return null;
+  try { return JSON.stringify(params); } catch { return null; }
+}
+
+function parseParams(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const v = JSON.parse(raw);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
+  } catch {
+    return {};
+  }
 }
 
 export function createSession(
   root: string, projectId: string, intent: Intent, entity: string | undefined,
   kind: 'task' | 'chat' = 'task',
+  params?: Record<string, unknown>,
 ): SessionRow {
   const db = openSessionsDb(root);
   const now = new Date().toISOString();
   const row: SessionRow = {
     id: randomUUID(), project_id: projectId || 'default', kind, intent,
     entity_name: entity, status: 'running', created_at: now, updated_at: now,
+    ...(params ? { params } : {}),
   };
-  db.prepare('INSERT INTO sessions(id,project_id,agent_session_id,kind,intent,entity_name,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
-    .run(row.id, row.project_id, null, row.kind, row.intent, row.entity_name ?? null, row.status, row.created_at, row.updated_at);
+  db.prepare('INSERT INTO sessions(id,project_id,agent_session_id,kind,intent,entity_name,status,created_at,updated_at,params_json) VALUES(?,?,?,?,?,?,?,?,?,?)')
+    .run(row.id, row.project_id, null, row.kind, row.intent, row.entity_name ?? null, row.status, row.created_at, row.updated_at, serializeParams(params));
   db.close();
   return row;
 }
@@ -131,6 +190,7 @@ export function finishInvocation(
 }
 
 export function listTasks(root: string, limit = 50): TaskView[] {
+  cleanupOrphanSessions(root);
   const db = openSessionsDb(root);
   try {
     const rows = db.prepare(`
@@ -139,11 +199,15 @@ export function listTasks(root: string, limit = 50): TaskView[] {
       FROM sessions s LEFT JOIN invocation_log i ON i.id = s.id
       ORDER BY s.created_at DESC LIMIT ?
     `).all(limit) as any[];
-    return rows.map(r => ({
-      ...r,
-      files_included: r.files_included ? JSON.parse(r.files_included) : [],
-      logs: [],
-    }));
+    return rows.map(r => {
+      const { params_json, ...rest } = r;
+      return {
+        ...rest,
+        files_included: r.files_included ? JSON.parse(r.files_included) : [],
+        params: parseParams(params_json),
+        logs: [],
+      };
+    });
   } finally { db.close(); }
 }
 
@@ -156,9 +220,11 @@ export function getTask(root: string, id: string): TaskView | undefined {
       FROM sessions s LEFT JOIN invocation_log i ON i.id = s.id WHERE s.id = ?
     `).get(id) as any;
     if (!r) return undefined;
+    const { params_json, ...rest } = r;
     return {
-      ...r,
+      ...rest,
       files_included: r.files_included ? JSON.parse(r.files_included) : [],
+      params: parseParams(params_json),
       logs: getTaskLogs(root, id),
       isNewSession: r.intent !== 'chat',
     };
@@ -181,6 +247,7 @@ export function listSessions(root: string, projectId = 'default'): SessionRow[] 
 }
 
 export function countRunningTasks(root: string): number {
+  cleanupOrphanSessions(root);
   const db = openSessionsDb(root);
   try {
     const r = db.prepare("SELECT COUNT(*) AS n FROM sessions WHERE status='running'").get() as any;

@@ -1,5 +1,5 @@
-import { beforeAll, describe, expect, test } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { cpSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   normalize, hashContent, stableStringify, rebuildIndex, decideSync, decideCompleteness, rollupCompleteness,
@@ -217,7 +217,7 @@ describe('parseRelations 三类边与确定性', () => {
   });
 });
 
-describe('lint 规则层（14 条纯函数）', () => {
+describe('lint 规则层（纯函数）', () => {
   test('R-STATE-01 检出指向不存在状态的转移', () => {
     const s = spec({ transitions: [{ action: 'Begin', from: 'Idle', to: 'Ghost' }] });
     const issues = R_STATE_01.run(ctxWith({ specs: [s] }));
@@ -230,7 +230,7 @@ describe('lint 规则层（14 条纯函数）', () => {
     expect(issues.map(i => i.message).join('|')).toContain('Dead');
     expect(issues.map(i => i.message).join('|')).not.toContain('Run');
   });
-  test('R-DUP-01 检出重名状态/转移/属性', () => {
+  test('R-DUP-01 检出重名状态/转移（完全相同）/属性', () => {
     const s = spec({
       states: [{ name: 'Idle' }, { name: 'Idle' }],
       transitions: [{ action: 'A', from: 'Idle', to: 'Idle' }, { action: 'A', from: 'Idle', to: 'Idle' }],
@@ -239,16 +239,26 @@ describe('lint 规则层（14 条纯函数）', () => {
     const issues = R_DUP_01.run(ctxWith({ specs: [s] }));
     expect(issues).toHaveLength(3);
   });
-  test('R-INV-01 检出不变式引用不存在字段', () => {
+  test('R-INV-01 检出不变式引用不存在字段（warn）', () => {
     const s = spec({ attributes: [{ name: 'a' }], invariants: [{ id: 'INV-X-1', expr: 'a <= ghost' }] });
     const issues = R_INV_01.run(ctxWith({ specs: [s] }));
     expect(issues).toHaveLength(1);
     expect(issues[0].message).toContain('ghost');
+    expect(issues[0].level).toBe('warn');
   });
-  test('R-ENUM-01 必填缺默认值与默认值不在枚举内', () => {
-    const s = spec({ attributes: [{ name: 'a', required: true }, { name: 'b', enum: ['x', 'y'], default: 'z' }] });
+  test('R-ENUM-01 仅校验枚举字段默认值在枚举内；必填+默认值合法', () => {
+    const s = spec({
+      attributes: [
+        { name: 'a', required: true, default: 'x' },
+        { name: 'b', required: true },
+        { name: 'c', enum: ['x', 'y'], default: 'z' },
+        { name: 'd', enum: ['x', 'y'], default: 'x' },
+        { name: 'e', type: 'number', required: true, default: 0 },
+      ],
+    });
     const issues = R_ENUM_01.run(ctxWith({ specs: [s] }));
-    expect(issues).toHaveLength(2);
+    expect(issues).toHaveLength(1);
+    expect(issues.map(i => i.target)).toEqual(['X.c']);
   });
   test('R-COV-01 不把 kind=ui 当后端运行语义；R-COV-02 缺 UI detail 报警且 ui:false 豁免', () => {
     const s = spec({ name: 'Lot', ui: true });
@@ -304,7 +314,7 @@ describe('lint 规则层（14 条纯函数）', () => {
     expect(R_ARCH_03.run(ctx2)).toHaveLength(0);
     expect(R_ARCH_04.run(ctx2)).toHaveLength(1);
   });
-  test('R-SYNC-01 在 spec 变更后置 stale', () => {
+  test('R-SYNC-01 在 spec 变更后报告 stale 且不修改 manifest（纯函数）', () => {
     const ctx = ctxWith({
       manifest: {
         entities: {
@@ -321,16 +331,31 @@ describe('lint 规则层（14 条纯函数）', () => {
     });
     const issues = R_SYNC_01.run(ctx);
     expect(issues[0].ruleId).toBe('R-SYNC-01');
-    expect(ctx.manifest.entities.Lot.sync.state).toBe('stale');
+    expect(ctx.manifest.entities.Lot.sync.state).toBe('done');
+    expect(ctx.manifest.entities.Lot.impl['backend:python'].sync).toBe('synced');
   });
 });
 
 describe('示例项目集成（lint / preflight / 已知矛盾）', () => {
+  const tmpRoot = resolve(__dirname, `../.tmp/core-test-${Date.now()}`);
   beforeAll(async () => {
-    await refresh(root, { silent: true });
+    mkdirSync(resolve(__dirname, '../.tmp'), { recursive: true });
+    cpSync(root, tmpRoot, {
+      recursive: true,
+      filter: src => {
+        const s = src.replace(/\\/g, '/');
+        return !s.includes('/.steamer/index.db') && !s.includes('/.steamer/sessions.db')
+          && !s.includes('/.steamer/manifest') && !s.includes('/.steamer/sandbox')
+          && !s.includes('/.steamer/.refresh.lock') && !s.includes('/.steamer/.agent-write.lock');
+      },
+    });
+    await refresh(tmpRoot, { silent: true });
+  });
+  afterAll(() => {
+    try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
   });
   test('确定性规则全部为纯函数，扫出示例缺口与 2 个语义建议', async () => {
-    const loaded = buildLintContext(root);
+    const loaded = buildLintContext(tmpRoot);
     const det1 = await runLintDeterministic(loaded.ctx);
     const det2 = await runLintDeterministic({ ...loaded.ctx, manifest: JSON.parse(JSON.stringify(loaded.manifest)) });
     expect(stableStringify(det1.map(i => [i.ruleId, i.target, i.message]))).toBe(stableStringify(det2.map(i => [i.ruleId, i.target, i.message])));
@@ -343,7 +368,7 @@ describe('示例项目集成（lint / preflight / 已知矛盾）', () => {
     expect(all.some(i => i.ruleId === 'R-COV-01' && i.target === 'Lot' && i.message.includes('transaction-boundary'))).toBe(true);
   });
   test('Lot 重放预检输出后端/前端/架构三组缺口', async () => {
-    const loaded = buildLintContext(root);
+    const loaded = buildLintContext(tmpRoot);
     const issues = await runLintDeterministic(loaded.ctx);
     const pre = computePreflight({ manifest: loaded.manifest, entity: 'Lot', specs: loaded.specs, issues });
     expect(pre.backendGaps.some(g => g.includes('transaction-boundary'))).toBe(true);

@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import { NButton, NInput, NSelect } from 'naive-ui';
 import { apiDelete, apiGet, apiPost } from '@/api/client';
 import { onSse } from '@/api/events';
 import { workspace, reloadSummary } from '@/stores/workspace';
+import { loadDetailIndex, resolveUiDetailName } from '@/stores/details';
 import NonSimBadge from '@/components/NonSimBadge.vue';
 import IntentButton from '@/components/IntentButton.vue';
 import EmptyState from '@/components/EmptyState.vue';
-import { message } from '@/ui';
+import { confirmDialog, message } from '@/ui';
 
 const props = defineProps<{ entities: string[]; entity: string }>();
 const emit = defineEmits<{ (e: 'update:entity', v: string): void }>();
+const router = useRouter();
 
 const drafts = ref<any[]>([]);
 const effectWish = ref('');
@@ -41,9 +44,15 @@ function slug(s: string): string {
 
 async function generate() {
   if (!props.entity) { message.warning('请选择实体'); return; }
+  const name = draftName.value.trim() || slug(`${props.entity}-${effectWish.value || 'preview'}`) || `${props.entity.toLowerCase()}-preview`;
+  const ok = await confirmDialog({
+    title: '确认发起 gen-preview',
+    content: `将为实体 ${props.entity} 生成一次性预览草稿到 .steamer/sandbox/${name}/（scratch，不修改 specs/ details/ src/）。是否继续？`,
+    positiveText: '发起任务',
+  });
+  if (!ok) return;
   generating.value = true;
   try {
-    const name = draftName.value.trim() || slug(`${props.entity}-${effectWish.value || 'preview'}`) || `${props.entity.toLowerCase()}-preview`;
     const r = await apiPost('/api/intent/gen-preview', {
       entity: props.entity,
       path: name,
@@ -52,8 +61,8 @@ async function generate() {
     message.success(`已发起 gen-preview 任务（${String(r.taskId).slice(0, 8)}），草稿将生成到 .steamer/sandbox/${name}/`);
     effectWish.value = '';
     draftName.value = '';
-    // Mock/CLI 完成后 reload
-    setTimeout(loadDrafts, 600);
+    reloadSummary();
+    router.push(`/task/${r.taskId}`);
   } catch (e: any) {
     message.error(e?.message ?? '生成预览失败');
   } finally {
@@ -106,12 +115,21 @@ function onIframeMessage(ev: MessageEvent) {
 }
 
 const iframeSrc = computed(() => selected.value ? `/sandbox-static/${encodeURIComponent(selected.value.name)}/index.html` : '');
+const settlementDetail = computed(() => resolveUiDetailName(selected.value?.meta?.entity || props.entity));
+const settlementWish = computed(() => {
+  if (!selected.value) return '';
+  const metaWish = selected.value.meta?.effectWish;
+  return metaWish
+    ? `根据预览草稿 ${selected.value.name} 沉淀：${metaWish}`
+    : `根据预览草稿 ${selected.value.name} 沉淀到 UI detail`;
+});
 
 watch(() => workspace.dirtyVersion, loadDrafts);
 onMounted(() => {
   loadDrafts();
+  loadDetailIndex();
   window.addEventListener('message', onIframeMessage);
-  unsubs.push(onSse('task.done', () => { setTimeout(loadDrafts, 150); }));
+  unsubs.push(onSse('task.done', () => { setTimeout(() => { loadDrafts(); reloadSummary(); }, 150); }));
 });
 onUnmounted(() => {
   window.removeEventListener('message', onIframeMessage);
@@ -199,12 +217,13 @@ onUnmounted(() => {
             <IntentButton
               intent="revise-detail"
               :entity="selected.meta?.entity || entity"
-              :detail="`${String(selected.meta?.entity || entity).toLowerCase()}-ui`"
+              :detail="settlementDetail"
+              :effect-wish="settlementWish"
               label="沉淀到 UI detail"
               size="small"
               type="primary"
             />
-            <span class="muted">草稿满意后，把交互结论沉淀回 details/（走 AI 修订 + diff 确认）</span>
+            <span class="muted">将修订 UI detail：<span class="mono">{{ settlementDetail }}</span>；草稿满意后，把交互结论沉淀回 details/（走 AI 修订 + diff 确认）</span>
           </div>
         </template>
         <EmptyState v-else title="选择一个草稿进行预览" description="预览经 iframe sandbox=allow-scripts 隔离；主应用通过 postMessage 传入规格数据" />

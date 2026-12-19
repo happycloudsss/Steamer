@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { NButton, NInput } from 'naive-ui';
 import { apiGet, apiPost } from '@/api/client';
 import { workspace } from '@/stores/workspace';
+import { loadDetailIndex, nextNewDetailName, resolveUiDetailName } from '@/stores/details';
 import StatusDot from '@/components/StatusDot.vue';
 import EntityTag from '@/components/EntityTag.vue';
 import IntentButton from '@/components/IntentButton.vue';
@@ -36,6 +37,8 @@ const noteDrafts = reactive<Record<string, { body: string; tag: string }>>({});
 const noteOpen = ref<string | null>(null);
 
 const entityName = computed(() => String(route.params.name));
+const uiDetailName = computed(() => data.value?.details?.find((d: any) => d.kind === 'ui')?.name ?? resolveUiDetailName(data.value?.name ?? entityName.value));
+const newDetailName = computed(() => nextNewDetailName(data.value?.name ?? entityName.value));
 const impls = computed(() => Object.entries(data.value?.entity?.impl ?? {}).map(([key, v]: any) => ({ key, ...v })));
 const backendImpls = computed(() => impls.value.filter(i => i.side === 'backend'));
 const defaultStack = computed(() => backendImpls.value[0]?.stack ?? 'python');
@@ -44,7 +47,7 @@ function backendStages(e: any) {
   const be = Object.values(e.impl ?? {}).filter((i: any) => i.side === 'backend') as any[];
   const implState = !be.length ? 'absent' : be.some(i => i.completeness === 'complete') ? 'complete' : (be.some(i => i.completeness === 'partial') ? 'partial' : 'unknown');
   return [
-    { label: '规格', state: e.spec?.state === 'done' ? 'complete' : e.spec?.state },
+    { label: '规格', state: e.spec?.state === 'done' ? 'done' : e.spec?.state },
     { label: '伪代码', state: e.pseudo?.state ?? 'absent' },
     { label: '后端实现', state: implState },
     { label: '契约测试', state: e.test?.state ?? 'absent' },
@@ -134,7 +137,7 @@ async function confirmCommit() {
 watch(() => workspace.dirtyVersion, load);
 watch(() => route.params.name, () => { activeTab.value = 'spec'; load(); });
 watch(() => route.query.tab, () => { const t = String(route.query.tab ?? 'spec'); if (TABS.some(x => x.key === t)) activeTab.value = t; });
-onMounted(load);
+onMounted(() => { load(); loadDetailIndex(); });
 </script>
 
 <template>
@@ -156,14 +159,14 @@ onMounted(load);
         <IntentButton
           intent="revise-detail"
           :entity="data.name"
-          :detail="data.details.find((d:any) => d.kind === 'ui')?.name ?? `${data.name.toLowerCase()}-ui`"
+          :detail="uiDetailName"
           label="让 AI 修订 detail"
           type="info"
         />
       </template>
     </div>
 
-    <EmptyState v-if="error" :title="error" description="检查实体名或先运行 refresh" />
+    <EmptyState v-if="error" :title="error" description="检查实体名是否正确，或点击右上角「刷新索引」" />
     <template v-else-if="data">
       <!-- 首屏概览卡 -->
       <div class="card card-pad overview">
@@ -174,7 +177,7 @@ onMounted(load);
               <span class="chip b">{{ data.overview.context ?? '未归属' }}</span>
               <span class="chip">规格 {{ data.overview.specVersion }}</span>
               <StatusDot :state="data.overview.completeness" show-label />
-              <EntityTag :owner="data.owner" :tags="data.overview.tags" />
+              <EntityTag :owner="data.overview?.owner ?? data.entity?.owner" :tags="data.overview.tags" />
             </div>
             <div class="ov-summary">{{ data.overview.summary || '（无摘要）' }}</div>
           </div>
@@ -260,7 +263,7 @@ onMounted(load);
               </tr>
             </tbody>
           </table>
-          <div class="muted" style="margin-top: 8px">编辑器提供拖拽/连线建转移、elkjs 自动布局、Mermaid/矩阵导出；任何改动经 DiffConfirmModal 确认后无损写回 Transitions 表格。</div>
+          <div class="muted" style="margin-top: 8px">编辑器提供拖拽/连线建转移、自动布局、Mermaid/矩阵导出；任何改动经 diff 确认后写回 Transitions 表格。</div>
         </div>
       </div>
 
@@ -268,9 +271,9 @@ onMounted(load);
         <div class="row" style="margin-bottom: 10px; justify-content: space-between">
           <div class="row">
             <b>绑定到 {{ data.name }} 的设计细节（{{ data.details.length }}）</b>
-            <span class="muted">bindsTo 直达选片；行为细节定稿前会被列为预检张力</span>
+            <span class="muted">点击 detail 查看原文；行为细节定稿前会被列为预检张力</span>
           </div>
-          <IntentButton intent="revise-detail" :entity="data.name" :detail="`${data.name.toLowerCase()}-new`" label="让 AI 新增 detail" size="small" type="info" />
+          <IntentButton intent="revise-detail" :entity="data.name" :detail="newDetailName" label="让 AI 新增 detail" size="small" type="info" />
         </div>
         <EmptyState v-if="!data.details.length" title="没有绑定 detail" description="让 AI 起草行为 / UI detail" />
         <div v-else class="details-grid">

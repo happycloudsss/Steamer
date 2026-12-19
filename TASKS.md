@@ -115,5 +115,7 @@ tsx apps/cli/src/index.ts session list --project examples/mes-project
 补充说明：
 - `.tools/` 与 `.steamer/` 派生/运行时文件已加入 `.gitignore`；真相源仅 `specs/ details/ architecture/ adr/ src/ assets/pdl/`。
 - 示例项目 `.steamer/config.json` 默认 adapter=mock，离线可跑全链路；切真实 CLI 改 adapter=zcode。
-- 浏览器验证残留：示例项目 `.steamer/annotations/me.jsonl` 与既有沙箱草稿为运行时产物（已 gitignore），可随时删除或通过界面清理草稿。
+- 浏览器验证残留：示例项目 `.steamer/annotations/me.jsonl` 与既有沙箱草稿为旧版运行时产物（已 gitignore）；新备注统一写入项目根 `annotations.jsonl`（可提交）。
+- 图形栈已统一到 AntV X6（实体关系图 / 模块依赖图 / 状态机编辑器），`@vue-flow/core` 已移除，`elkjs` 仍用于自动布局。
+- 用户评审修复见 `doc/Steamer-项目评审/修改方案与完成情况.md`（2026-12-19）：P0 全部完成，P1/P2 主要项完成并列出延期项。
 

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { apiGet } from '@/api/client';
 import { onSse } from '@/api/events';
+import { isResumedTask } from '@/utils/tasks';
 import TaskCard from './TaskCard.vue';
 import EmptyState from '@/components/EmptyState.vue';
 
@@ -12,6 +13,7 @@ const task = ref<any | null>(null);
 const logs = ref<string[]>([]);
 const percent = ref(0);
 const error = ref('');
+const resumed = computed(() => isResumedTask(task.value, logs.value));
 let unsubs: (() => void)[] = [];
 
 async function load() {
@@ -39,10 +41,14 @@ onMounted(() => {
   unsubs.push(onSse('task.done', (d: any) => {
     if (task.value && d.taskId === task.value.id) {
       percent.value = 100;
-      task.value = { ...task.value, status: d.ok ? 'done' : 'failed' };
+      task.value = { ...task.value, status: d.status ?? (d.cancelled ? 'cancelled' : (d.ok ? 'done' : 'failed')) };
     }
   }));
 });
+function onTaskCancelled() {
+  if (task.value) task.value = { ...task.value, status: 'cancelled' };
+  percent.value = 100;
+}
 onUnmounted(() => { unsubs.forEach(u => u()); });
 </script>
 
@@ -56,15 +62,16 @@ onUnmounted(() => { unsubs.forEach(u => u()); });
     </div>
     <EmptyState v-if="error" :title="error" description="任务可能已被清理或 id 不正确" />
     <template v-else-if="task">
-      <TaskCard :task="task" :percent="percent" :logs="logs" />
+      <TaskCard :task="task" :percent="percent" :logs="logs" @cancelled="onTaskCancelled" />
       <div class="card card-pad" style="margin-top: 14px">
         <div class="card-title"><b>上下文包与回写记录</b></div>
         <table class="data-table">
           <tbody>
             <tr><th style="width: 160px">任务 ID</th><td class="mono">{{ task.id }}</td></tr>
             <tr><th>意图 / 实体</th><td>{{ task.intent }} · {{ task.entity_name ?? '—' }}</td></tr>
+            <tr><th>状态</th><td>{{ task.status === 'cancelled' ? '已取消' : task.status === 'interrupted' ? '已中断' : task.status === 'done' ? '已完成' : task.status === 'failed' ? '失败' : '运行中' }}</td></tr>
             <tr><th>会话 ID</th><td class="mono">{{ task.agent_session_id ?? '（未返回）' }}</td></tr>
-            <tr><th>会话类型</th><td>{{ task.isNewSession ? '新会话（一次性）' : '续聊会话（--resume）' }}</td></tr>
+            <tr><th>会话类型</th><td>{{ resumed ? '续聊会话（--resume）' : '新会话（一次性）' }}</td></tr>
             <tr><th>预算级别</th><td>{{ task.budget_level ?? '—' }}</td></tr>
             <tr><th>files_included</th><td>
               <span v-for="f in task.files_included ?? []" :key="f" class="chip mono" style="margin: 2px">{{ f }}</span>

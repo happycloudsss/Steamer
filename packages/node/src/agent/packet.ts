@@ -1,16 +1,16 @@
 import { existsSync, readFileSync } from 'node:fs';
 import {
-  parseSpecFile, type Manifest, type ParsedSpec, type LintIssue,
+  parseSpecFile, type DetailRecord, type Manifest, type ParsedSpec, type LintIssue,
 } from '@steamer/core';
 import { STABLE_SYSTEM_HEAD } from './cacheHead.js';
 import {
   detailLevelFor, matchAnnTarget, selectArchSlice, selectDetails, summarizeSpec,
 } from './contextSelect.js';
-import type { ContextPacket, ContextTarget, Intent } from './types.js';
+import type { ContextPacket, ContextTarget, DetailSlice, Intent } from './types.js';
 import { loadManifest, buildLintContext, lintRoot, safeResolve } from '../indexReader.js';
 import { loadAnnotations } from '../annotations.js';
 import { readProjectConfig } from '../projectConfig.js';
-import { runLint } from '@steamer/core';
+import { scan } from '../scan.js';
 
 export function constraintsFor(intent: Intent, t: ContextTarget): string {
   const table: Record<string, string> = {
@@ -60,6 +60,46 @@ export function validatePacket(p: ContextPacket): { ok: boolean; errors: string[
   return { ok: errors.length === 0, errors };
 }
 
+function resolveEntityName(m: Manifest, entity?: string): string | undefined {
+  if (!entity) return undefined;
+  const trimmed = entity.trim();
+  if (!trimmed) return undefined;
+  const keys = Object.keys(m.entities);
+  if (keys.includes(trimmed)) return trimmed;
+  return keys.find(k => k.toLowerCase() === trimmed.toLowerCase()) ?? trimmed;
+}
+
+function resolveDetailRecord(m: Manifest, detail?: string): DetailRecord | undefined {
+  if (!detail) return undefined;
+  const needle = detail.trim().toLowerCase();
+  if (!needle) return undefined;
+  const list = Object.values(m.details);
+  return list.find(d => d.name.toLowerCase() === needle)
+    ?? list.find(d => d.path.toLowerCase() === needle)
+    ?? list.find(d => d.path.toLowerCase() === `details/${needle}.detail.md`)
+    ?? list.find(d => d.path.toLowerCase().endsWith(`/${needle}.detail.md`))
+    ?? list.find(d => d.path.toLowerCase().includes(needle));
+}
+
+function findPseudoPath(root: string, manifest: Manifest, entity: string | undefined): string | undefined {
+  if (!entity) return undefined;
+  const en = entity.toLowerCase();
+  const entry = manifest.entities[entity];
+  const manifestPath = entry?.pseudo?.path;
+  if (manifestPath) {
+    try { if (existsSync(safeResolve(root, manifestPath))) return manifestPath; } catch { /* ignore */ }
+  }
+  try {
+    const found = scan(root).pseudos.find(f => {
+      const base = f.path.split('/').pop()?.toLowerCase() ?? '';
+      return base === `${en}.pdl.md` || base.startsWith(`${en}.`) || base.startsWith(`${en}-`) || base.startsWith(`${en}_`);
+    });
+    return found?.path;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function buildPacket(root: string, intent: Intent, target: ContextTarget): Promise<ContextPacket> {
   const m: Manifest | null = loadManifest(root);
   const manifest: Manifest = m ?? {
@@ -67,11 +107,21 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
     pipeline: ['spec', 'pseudo', 'impl', 'test', 'sync'],
     stacks: [], entities: {}, details: {}, relations: [],
   };
-  const entity = target.entity ?? inferEntityFromDetail(manifest, target.detail);
+  const detailRecord = resolveDetailRecord(manifest, target.detail);
+  const inferredEntity = target.entity ?? inferEntityFromDetail(manifest, target.detail);
+  const rawEntity = resolveEntityName(manifest, inferredEntity) ?? (detailRecord ? resolveEntityName(manifest, detailRecord.bindsTo[0]) : undefined);
+  const entity = rawEntity ? resolveEntityName(manifest, rawEntity) : undefined;
+  const canonicalDetail = detailRecord?.name ?? target.detail;
+  const effectiveTarget: ContextTarget = { ...target, entity };
+  if (canonicalDetail !== undefined) effectiveTarget.detail = canonicalDetail;
+
   const level = detailLevelFor(intent);
   const read = (p: string) => readFileSync(safeResolve(root, p), 'utf8');
-  const specFile = entity ? Object.values(manifest.entities).find(e => (e as any).__name === entity) : undefined;
-  void specFile;
+  const fileExists = (p?: string): boolean => {
+    if (!p) return false;
+    try { return existsSync(safeResolve(root, p)); } catch { return false; }
+  };
+
   const specEntry = entity ? manifest.entities[entity] : undefined;
   let specParsed: ParsedSpec | undefined;
   let specText = '';
@@ -82,7 +132,32 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
       specText = level === 'full' ? raw : summarizeSpec(specParsed);
     } catch { /* missing spec */ }
   }
-  const details = selectDetails(root, manifest, entity, { level, intent, read });
+
+  // 伪代码（PDL）：gen-impl / replay-entity 必须带上（E5）
+  let pseudoText = '';
+  let pseudoPathIncluded: string | undefined;
+  if (intent === 'gen-impl' || intent === 'replay-entity') {
+    const p = findPseudoPath(root, manifest, entity);
+    if (p && fileExists(p)) {
+      try {
+        pseudoText = read(p);
+        pseudoPathIncluded = p;
+      } catch { /* ignore */ }
+    }
+  }
+
+  let details = selectDetails(root, manifest, entity, { level, intent, read });
+  if (detailRecord) {
+    const exists = details.some(x => x.name === detailRecord.name);
+    let content = '';
+    try { content = read(detailRecord.path); } catch { content = detailRecord.layers?.semantic ?? detailRecord.summary ?? ''; }
+    const slice: DetailSlice = {
+      name: detailRecord.name, kind: detailRecord.kind, level: 'full',
+      content, path: detailRecord.path,
+      layer: detailRecord.kind === 'ui' ? 'interaction' : undefined,
+    };
+    details = exists ? details.map(x => (x.name === detailRecord.name ? slice : x)) : [...details, slice];
+  }
 
   let issues: LintIssue[] = [];
   try {
@@ -93,7 +168,10 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
   const backendGaps = issues.filter(i => i.ruleId === 'R-COV-01' && (!entity || i.entity === entity || i.target === entity)).map(i => i.message);
   const frontendGaps = issues.filter(i => i.ruleId === 'R-COV-02' && (!entity || i.entity === entity || i.target === entity)).map(i => i.message);
   const archGaps = issues.filter(i => i.ruleId.startsWith('R-ARCH-')).map(i => i.message);
-  const tensions = Object.values(manifest.details).filter(d => d.tension).map(d => ({ rule: d.path, note: d.tension! }));
+  // 张力按目标实体 bindsTo 过滤（E5）
+  const tensions = Object.values(manifest.details)
+    .filter(d => d.tension && (!entity || d.bindsTo.includes(entity)))
+    .map(d => ({ rule: d.path, note: d.tension! }));
 
   const architecture = intent === 'gen-preview'
     ? undefined
@@ -103,6 +181,18 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
       level,
       withTx: intent === 'gen-impl' || intent === 'replay-entity',
     });
+
+  // 真实 ADR 全文（仅 full 且文件真实存在时加入，不使用伪造 adr/ADR-001 路径）
+  const adrFiles: { id: string; title: string; path: string; content: string }[] = [];
+  for (const a of architecture?.adr ?? []) {
+    if (a.level !== 'full') continue;
+    const rec = manifest.architecture?.adr.find(x => x.id === a.id);
+    const p = rec?.path;
+    if (!p || !fileExists(p)) continue;
+    try {
+      adrFiles.push({ id: a.id, title: a.title, path: p, content: read(p) });
+    } catch { /* ignore */ }
+  }
 
   const contracts = (intent === 'gen-impl' || intent === 'replay-entity') && specParsed
     ? `TransitionExecutor 契约摘要：\n` + specParsed.transitions.map(t => `${t.action}: ${t.from} -> ${t.to}${t.guard ? ` [guard: ${t.guard}]` : ''}${t.raises?.length ? ` [raises: ${t.raises.join(',')}]` : ''}`).join('\n')
@@ -122,60 +212,59 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
       .filter(a => matchAnnTarget(a, { entity, intent }))
       .map(a => ({ target: a.target.ref, tags: a.tags, text: a.body }));
 
-  const filesIncluded = [
-    specEntry?.spec.path ?? '',
-    ...details.map(d => d.path ?? d.name),
-    ...(architecture?.adr ?? []).filter(a => a.level === 'full').map(a => `adr/${a.id}`),
-    ...annotations.map(a => a.target),
-  ].filter(Boolean);
+  const filesIncluded: string[] = [];
+  const pushExisting = (p?: string) => {
+    if (!p) return;
+    if (!fileExists(p)) return;
+    filesIncluded.push(p.replace(/\\/g, '/'));
+  };
+  pushExisting(specEntry?.spec.path);
+  for (const d of details) pushExisting(d.path);
+  if (pseudoPathIncluded) pushExisting(pseudoPathIncluded);
+  for (const a of adrFiles) pushExisting(a.path);
+  for (const a of annotations) {
+    if (/[\\/]/.test(a.target) || /\.(md|json|jsonl|txt|ya?ml)$/i.test(a.target)) pushExisting(a.target);
+  }
+  // 契约/测试产物路径（若 manifest 中指向真实文件）
+  if (specEntry?.test?.path) pushExisting(specEntry.test.path);
 
   const contentParts = [
     STABLE_SYSTEM_HEAD,
     specText,
+    ...(pseudoText ? [pseudoText] : []),
     ...details.map(d => d.content),
+    ...adrFiles.map(a => a.content),
     ...(architecture ? [JSON.stringify(architecture)] : []),
     ...(annotations.map(a => a.text)),
   ];
   const estimatedTokens = estimateTokens(contentParts);
 
-  let detailsForContext = details;
-  if (target.detail) {
-    // revise-detail 目标 detail 全文
-    const d = Object.values(manifest.details).find(x => x.name === target.detail || x.path === target.detail || x.path.includes(target.detail!));
-    if (d) {
-      const exists = detailsForContext.some(x => x.name === d.name);
-      const slice = { name: d.name, kind: d.kind, level: 'full' as const, content: read(d.path), path: d.path, layer: d.kind === 'ui' ? 'interaction' as const : undefined };
-      detailsForContext = exists ? detailsForContext.map(x => (x.name === d.name ? slice : x)) : [...detailsForContext, slice];
-      if (!filesIncluded.includes(d.path)) filesIncluded.push(d.path);
-    }
-  }
-
   const packet: ContextPacket = {
     intent,
-    target: { ...target, entity },
+    target: effectiveTarget,
     systemHead: STABLE_SYSTEM_HEAD,
     context: {
       spec: specText || undefined,
       specPath: specEntry?.spec.path,
-      details: detailsForContext,
+      ...(pseudoText ? { pseudo: pseudoText, pseudoPath: pseudoPathIncluded } : {}),
+      details,
       preflight: intent === 'gen-preview' ? undefined : { backendGaps, frontendGaps, archGaps, tensions },
       contracts,
       stackProfile,
       architecture,
+      ...(adrFiles.length ? { adr: adrFiles } : {}),
       annotations,
       ...(target.effectWish ? { effectWish: target.effectWish } : {}),
     },
-    constraints: constraintsFor(intent, { ...target, entity }),
-    outputExpected: outputFor(intent, { ...target, entity }),
+    constraints: constraintsFor(intent, effectiveTarget),
+    outputExpected: outputFor(intent, effectiveTarget),
     budget: { filesIncluded: [...new Set(filesIncluded)], estimatedTokens, level },
   };
   return packet;
 }
 
 function inferEntityFromDetail(m: Manifest, detail?: string): string | undefined {
-  if (!detail) return undefined;
-  const d = Object.values(m.details).find(x => x.name === detail || x.path === detail || x.path.includes(detail));
-  return d?.bindsTo[0];
+  return resolveDetailRecord(m, detail)?.bindsTo[0];
 }
 
 export function readSpecText(root: string, entity: string): string {

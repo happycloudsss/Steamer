@@ -2,15 +2,12 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { NSelect } from 'naive-ui';
-import { VueFlow, MarkerType } from '@vue-flow/core';
-import '@vue-flow/core/dist/style.css';
-import '@vue-flow/core/dist/theme-default.css';
 import { apiGet } from '@/api/client';
 import { workspace } from '@/stores/workspace';
 import StatusDot from '@/components/StatusDot.vue';
 import EntityTag from '@/components/EntityTag.vue';
 import EmptyState from '@/components/EmptyState.vue';
-import { layoutGraph } from '@/utils/graphLayout';
+import RelationGraphX6 from '@/components/RelationGraphX6.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -18,9 +15,6 @@ const router = useRouter();
 const matrix = ref<any[]>([]);
 const rel = ref<any>({ nodes: [], allNodes: [], edges: [], contexts: [], selected: 'all', legends: [] });
 const loading = ref(false);
-const graphNodes = ref<any[]>([]);
-const graphEdges = ref<any[]>([]);
-const layoutReady = ref(false);
 
 const view = computed(() => String(route.query.view ?? 'list'));
 const context = computed(() => String(route.query.context ?? 'all'));
@@ -31,6 +25,11 @@ function contextColor(ctx: string): string {
   const i = all.indexOf(ctx);
   return i >= 0 ? CONTEXT_COLORS[i % CONTEXT_COLORS.length] : '#6B7280';
 }
+const contextColors = computed(() => {
+  const out: Record<string, string> = { '未归属': '#6B7280' };
+  for (const c of rel.value.contexts ?? []) out[c] = contextColor(c);
+  return out;
+});
 const KIND_META: Record<string, { label: string; color: string; dash?: string }> = {
   'logical-fk': { label: '逻辑外键', color: '#2B7FFF' },
   'aggregate-ref': { label: '聚合引用', color: '#18A058', dash: '6 4' },
@@ -46,63 +45,18 @@ async function load() {
     ]);
     matrix.value = mx.rows ?? [];
     rel.value = r;
-    await buildGraph();
   } catch { /* ignore */ } finally {
     loading.value = false;
   }
 }
 
-async function buildGraph() {
-  const nodes = rel.value.nodes ?? [];
-  const edges = rel.value.edges ?? [];
-  if (!nodes.length) {
-    graphNodes.value = [];
-    graphEdges.value = [];
-    layoutReady.value = true;
-    return;
+function shortField(kind: string, field?: string): string {
+  if (!field) return '';
+  if (kind === 'bindsTo') {
+    const base = field.split('/').pop() ?? field;
+    return base.replace(/\.detail\.md$/, '');
   }
-  layoutReady.value = false;
-  const pos = await layoutGraph(
-    nodes.map(n => ({ id: n.id, width: 165, height: 54 })),
-    edges.map((e: any, i: number) => ({ id: `${e.from}-${e.to}-${e.kind}-${i}`, source: e.from, target: e.to })),
-    { direction: 'RIGHT', spacing: 54 },
-  );
-  graphNodes.value = nodes.map(n => ({
-    id: n.id,
-    position: pos[n.id] ?? { x: 0, y: 0 },
-    data: { label: n.name },
-    label: n.stale ? `${n.name} · stale` : n.name,
-    style: {
-      border: `2px solid ${n.stale ? 'var(--orange)' : contextColor(n.context)}`,
-      borderRadius: '8px',
-      background: '#fff',
-      width: '165px',
-      fontSize: '12px',
-      fontWeight: 600,
-      color: '#1F2329',
-      boxShadow: '0 1px 4px rgba(20,30,60,.08)',
-    },
-  }));
-  graphEdges.value = edges.map((e: any, i: number) => {
-    const meta = KIND_META[e.kind] ?? { label: e.kind, color: '#9CA3AF' };
-    return {
-      id: `${e.from}-${e.to}-${e.kind}-${i}`,
-      source: e.from,
-      target: e.to,
-      label: `${meta.label}${e.field ? ' · ' + e.field : ''}`,
-      type: 'default',
-      animated: e.kind === 'aggregate-ref',
-      style: {
-        stroke: meta.color,
-        strokeWidth: 1.8,
-        strokeDasharray: meta.dash,
-      },
-      labelStyle: { fill: meta.color, fontSize: 10 },
-      labelBgStyle: { fill: '#ffffff', fillOpacity: 0.85 },
-      markerEnd: { type: MarkerType.ArrowClosed, color: meta.color, width: 14, height: 14 },
-    };
-  });
-  layoutReady.value = true;
+  return field;
 }
 
 function setView(v: string) {
@@ -111,8 +65,7 @@ function setView(v: string) {
 function setContext(v: string) {
   router.replace({ path: '/entities', query: { ...route.query, context: v === 'all' ? undefined : v } });
 }
-function onNodeClick(ev: any) {
-  const id = ev?.node?.id;
+function onNodeClick(id: string) {
   if (id) router.push(`/entity/${id}`);
 }
 function filteredMatrix() {
@@ -150,7 +103,7 @@ onMounted(load);
 
     <!-- 列表视图 -->
     <template v-if="view === 'list'">
-      <EmptyState v-if="!filteredMatrix().length" title="暂无实体" description="在 specs/ 中添加 *.spec.md 后运行 refresh" />
+      <EmptyState v-if="!filteredMatrix().length" title="暂无实体" description="在 specs/ 中添加 *.spec.md 后点击右上角「刷新索引」" />
       <div v-else class="entity-grid">
         <div v-for="r in filteredMatrix()" :key="r.name" class="card card-pad e-card" @click="router.push(`/entity/${r.name}`)">
           <div class="row" style="justify-content: space-between; align-items: flex-start">
@@ -180,37 +133,31 @@ onMounted(load);
         <div class="graph-head">
           <div>
             <b>实体关系图</b>
-            <span class="muted" style="margin-left: 8px">节点=实体（颜色区分配置上下文），线型=关系种类；只读，不提供手写建边</span>
+            <span class="muted" style="margin-left: 8px">节点=实体（左侧色条区分上下文）；同一对实体的多条关系聚合为一张关系卡片；只读，不提供手写建边</span>
           </div>
           <span class="chip">上下文过滤仅作用于视图，不改数据</span>
         </div>
         <div class="graph-canvas">
           <EmptyState v-if="!rel.nodes?.length" title="当前上下文无实体" description="切换上方上下文筛选" />
-          <VueFlow
-            v-else-if="layoutReady"
-            :nodes="graphNodes"
-            :edges="graphEdges"
-            :fit-view-on-init="true"
-            :nodes-draggable="false"
-            :nodes-connectable="false"
-            :elements-selectable="true"
-            :min-zoom="0.35"
-            :max-zoom="1.8"
+          <RelationGraphX6
+            v-else
+            :nodes="rel.nodes"
+            :edges="rel.edges ?? []"
+            :colors="contextColors"
             @node-click="onNodeClick"
           />
-          <div v-else class="empty-note">布局计算中…</div>
         </div>
         <div class="legend-row">
           <span v-for="(m, k) in KIND_META" :key="k" class="legend-item">
             <svg width="34" height="8"><line x1="0" y1="4" x2="34" y2="4" :stroke="m.color" stroke-width="1.8" :stroke-dasharray="m.dash" /></svg>
             {{ m.label }}（{{ k }}）
           </span>
-          <span class="muted">关系为单向派生线，不表示导航方向；其余关系（事件/集成等）以列表展示</span>
+          <span class="muted legend-note">关系卡片标题中的箭头表示方向（⇄ 表示双向）；卡片内按行列出该对实体的全部关系与字段；其余关系（事件/集成等）以列表展示</span>
         </div>
       </div>
 
       <div class="card card-pad" style="margin-top: 14px">
-        <div class="card-title"><b>关系明细（当前视图 {{ rel.edges?.length ?? 0 }} 条）</b><small>来自 SQLite relations 表</small></div>
+        <div class="card-title"><b>关系明细（当前视图 {{ rel.edges?.length ?? 0 }} 条）</b><small>由 spec 关联与 detail 绑定派生</small></div>
         <EmptyState v-if="!rel.edges?.length" title="当前范围没有派生关系" />
         <table v-else class="data-table">
           <thead><tr><th>from</th><th>to</th><th>kind</th><th>field / via</th></tr></thead>
@@ -241,8 +188,8 @@ onMounted(load);
 .stages { display: flex; align-items: center; gap: 6px; }
 .graph-card { overflow: hidden; }
 .graph-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 11px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.graph-canvas { height: 470px; background: radial-gradient(circle, #EDF0F5 1px, transparent 1px); background-size: 18px 18px; }
-.graph-canvas :deep(.vue-flow) { background: transparent; }
+.graph-canvas { position: relative; height: 600px; }
 .legend-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 9px 14px; border-top: 1px solid var(--line); background: #FAFBFD; font-size: 11px; }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; color: var(--t2); }
+.legend-note { flex-basis: 100%; }
 </style>

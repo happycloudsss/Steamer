@@ -1,4 +1,5 @@
 import type { DetailRecord, EntityProgress, LintContext, LintIssue, Manifest, ParsedSpec, PreflightResult } from '../types.js';
+import { parseYaml } from '../yaml.js';
 import { RUNTIME_KINDS } from './rules.js';
 
 export interface PreflightInput {
@@ -57,21 +58,43 @@ export function computePreflight(input: PreflightInput): PreflightResult {
   const hasUi = uiDetails.length > 0;
   items.push({ group: 'frontend', ok: hasUi, label: '存在 UI design detail（交互语义层）', detail: hasUi ? undefined : '缺 UI design detail' });
   if (!hasUi) frontendGaps.push('缺 UI design detail（交互语义层）');
+  const frontendCheckGaps = [
+    'UI detail 缺字段→控件映射（fields 为空或未声明）',
+    'UI detail 缺状态→颜色映射（states 为空或未覆盖规格状态）',
+    'UI detail 缺命令按钮可见性/二次确认声明（commands 为空或未覆盖规格转移）',
+    'UI detail 缺列表列/排序/过滤声明（list 为空）',
+    'UI detail 缺呈现层说明（presentation 为空）',
+  ];
   if (hasUi) {
-    const sem = uiDetails.map(d => d.layers?.semantic ?? '').join('\n');
+    const sems = uiDetails.map(d => parseUiSemantic(d.layers?.semantic));
+    const stateCoverage = new Set<string>();
+    const commandCoverage = new Set<string>();
+    let hasFields = false;
+    let hasList = false;
+    for (const sem of sems) {
+      if (hasCollection(sem.fields)) hasFields = true;
+      if (hasListCoverage(sem.list)) hasList = true;
+      for (const st of stateNamesOf(sem)) stateCoverage.add(st);
+      for (const cmd of commandNamesOf(sem)) commandCoverage.add(cmd);
+    }
+    const specStates = spec?.states.map(s => s.name) ?? [];
+    const specCommands = [...new Set((spec?.transitions ?? []).map(t => t.action))];
+    const statesOk = stateCoverage.size > 0 && (specStates.length === 0 || specStates.every(s => stateCoverage.has(s)));
+    const commandsOk = commandCoverage.size > 0 && (specCommands.length === 0 || specCommands.every(c => commandCoverage.has(c)));
+    const presentationOk = uiDetails.some(hasPresentation);
     const checks: { ok: boolean; label: string; gap: string }[] = [
-      { ok: /fields|字段|control|控件/i.test(sem), label: '字段→控件映射已声明', gap: 'UI detail 缺字段→控件映射' },
-      { ok: /state|状态|color|颜色/i.test(sem), label: '状态→颜色映射已声明', gap: 'UI detail 缺状态→颜色映射' },
-      { ok: /command|命令|button|按钮/i.test(sem), label: '命令按钮可见性/二次确认已声明', gap: 'UI detail 缺命令按钮可见性/二次确认声明' },
-      { ok: /list|列表|sort|排序|filter|过滤/i.test(sem), label: '列表列/排序/过滤已声明', gap: 'UI detail 缺列表列/排序/过滤声明' },
+      { ok: hasFields, label: '字段→控件映射已声明', gap: frontendCheckGaps[0] },
+      { ok: statesOk, label: '状态→颜色映射已声明', gap: frontendCheckGaps[1] },
+      { ok: commandsOk, label: '命令按钮可见性/二次确认已声明', gap: frontendCheckGaps[2] },
+      { ok: hasList, label: '列表列/排序/过滤已声明', gap: frontendCheckGaps[3] },
+      { ok: presentationOk, label: '呈现层说明已声明（框架相关，重放时允许重新诠释）', gap: frontendCheckGaps[4] },
     ];
     for (const c of checks) {
       items.push({ group: 'frontend', ok: c.ok, label: c.label, detail: c.ok ? undefined : c.gap });
       if (!c.ok) frontendGaps.push(c.gap);
     }
-    items.push({ group: 'frontend', ok: true, label: '呈现层已标记为框架相关（重放时允许重新诠释）' });
   } else {
-    frontendGaps.push('缺字段→控件映射', '缺状态→颜色映射', '缺命令按钮可见性/二次确认声明');
+    frontendGaps.push(...frontendCheckGaps);
   }
 
   // 架构缺口
@@ -111,4 +134,59 @@ export function computePreflight(input: PreflightInput): PreflightResult {
 function propertyDeclared(spec: ParsedSpec | undefined, declared: string[]): boolean {
   if (!spec || !spec.sideEffects.length) return true;
   return spec.sideEffects.every(r => declared.includes(r));
+}
+
+function isRecord(v: unknown): v is Record<string, any> {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function hasCollection(v: unknown): boolean {
+  if (Array.isArray(v)) return v.length > 0;
+  if (isRecord(v)) return Object.keys(v).length > 0;
+  return false;
+}
+
+function parseUiSemantic(raw: string | undefined): Record<string, any> {
+  if (!raw || !raw.trim()) return {};
+  try {
+    const parsed = parseYaml(raw);
+    return isRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function stateNamesOf(sem: Record<string, any>): string[] {
+  const st = sem.states;
+  if (Array.isArray(st)) {
+    return st.map(x => typeof x === 'string' ? x : String(x?.name ?? x?.state ?? x?.id ?? '')).filter(Boolean);
+  }
+  if (isRecord(st)) return Object.keys(st);
+  return [];
+}
+
+function commandNamesOf(sem: Record<string, any>): string[] {
+  const cmds = sem.commands;
+  if (Array.isArray(cmds)) {
+    return cmds.map(x => typeof x === 'string' ? x : String(x?.command ?? x?.name ?? x?.action ?? x?.id ?? '')).filter(Boolean);
+  }
+  if (isRecord(cmds)) return Object.keys(cmds);
+  return [];
+}
+
+function hasListCoverage(list: unknown): boolean {
+  if (Array.isArray(list)) return list.length > 0;
+  if (isRecord(list)) {
+    if (!Object.keys(list).length) return false;
+    if ('columns' in list) return Array.isArray(list.columns) && list.columns.length > 0;
+    return true;
+  }
+  return false;
+}
+
+function hasPresentation(d: DetailRecord): boolean {
+  const p = (d.layers?.presentation ?? '').trim();
+  if (!p) return false;
+  const body = p.replace(/^\s*##\s+[^\n]*\n?/, '').trim();
+  return body.length > 0;
 }

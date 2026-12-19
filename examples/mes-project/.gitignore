@@ -4,6 +4,7 @@
 .steamer/sessions.db-*
 .steamer/manifest/
 .steamer/sandbox/
+.steamer/layout/
 .steamer/.refresh.lock
 .steamer/.agent-write.lock
 .steamer/annotations/

@@ -6,7 +6,17 @@ function slug(s: string): string {
   return s.replace(/[^\w\u4e00-\u9fa5-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'preview';
 }
 
-/** 离线演示/测试适配器：不真调 CLI；gen-preview 会在 .steamer/sandbox/<name>/ 生成草稿 */
+function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const t = setTimeout(() => { cleanup(); resolve(true); }, ms);
+    const onAbort = () => { clearTimeout(t); cleanup(); resolve(false); };
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** 离线演示/测试适配器：不真调 CLI；仅 gen-preview 会在 .steamer/sandbox/<name>/ 生成草稿 */
 export class MockAdapter implements AgentCliAdapter {
   readonly name = 'mock';
   constructor(private delayMs = 80) {}
@@ -15,14 +25,21 @@ export class MockAdapter implements AgentCliAdapter {
     const t0 = Date.now();
     const logs: string[] = [];
     const log = (s: string) => { logs.push(s); opts.onLog?.(s); opts.onChunk?.(s + '\n'); };
+    const cancelled = (): CliResult => {
+      log(`[mock] 已取消 ${p.intent}`);
+      return {
+        ok: false, exitCode: -1, sessionId: undefined,
+        stdout: logs.join('\n'), stderr: '', changedFiles: [], durationMs: Date.now() - t0, error: '已取消',
+      };
+    };
     log(`[mock] 收到意图 ${p.intent} target=${JSON.stringify(p.target)}`);
     log(`[mock] 上下文包文件: ${p.budget.filesIncluded.join(', ') || '(空)'}，估算 ${p.budget.estimatedTokens} tokens`);
     if (p.context.preflight) {
       log(`[mock] 预检缺口 后端=${p.context.preflight.backendGaps.length} 前端=${p.context.preflight.frontendGaps.length} 架构=${p.context.preflight.archGaps?.length ?? 0}`);
     }
-    await new Promise(r => setTimeout(r, this.delayMs));
+    if (!(await sleep(this.delayMs, opts.signal))) return cancelled();
     log(`[mock] 正在按约束执行（${p.constraints.slice(0, 60)}…）`);
-    await new Promise(r => setTimeout(r, this.delayMs));
+    if (!(await sleep(this.delayMs, opts.signal))) return cancelled();
 
     const changedFiles: string[] = [];
     if (p.intent === 'gen-preview') {
@@ -45,10 +62,10 @@ export class MockAdapter implements AgentCliAdapter {
       changedFiles.push(`${relDir}/index.html`, `${relDir}/draft.json`);
       log(`[mock] 已生成草稿 ${relDir}/index.html（scratch 临时草稿，非仿真）`);
     } else if (p.outputExpected.length) {
-      changedFiles.push(...p.outputExpected);
-      log(`[mock] 预期产物: ${p.outputExpected.join(', ')}`);
+      // 仅记录预期产物足迹，不声称已写入文件（E3）
+      log(`[mock] 预期产物（演示模式仅记录，不写入磁盘）: ${p.outputExpected.join(', ')}`);
     }
-    await new Promise(r => setTimeout(r, this.delayMs));
+    if (!(await sleep(this.delayMs, opts.signal))) return cancelled();
     log(`[mock] 完成 ${p.intent}（${Date.now() - t0}ms）`);
     return {
       ok: true,

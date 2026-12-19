@@ -1,18 +1,51 @@
 // 轻量 Markdown → HTML（只读展示；零依赖）
+import { splitFrontmatter } from './yaml.js';
+
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function inline(s: string): string {
-  return s
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+function safeUrl(url: string): string | null {
+  const u = url.trim();
+  if (!u) return null;
+  // 去掉空白/控制字符做 scheme 判断，防止 `java\nscript:` 之类绕过
+  const probe = u.replace(/[\u0000-\u0020\u007f]+/g, '');
+  const m = probe.match(/^([a-z][a-z0-9+.-]*):/i);
+  if (m && !/^(https?|mailto)$/i.test(m[1])) return null;
+  return u;
+}
+
+function inline(escaped: string): string {
+  const codeSpans: string[] = [];
+  let s = escaped.replace(/`([^`]+)`/g, (_m, code: string) => {
+    const idx = codeSpans.push(`<code>${code}</code>`) - 1;
+    return `\u0000CODE${idx}\u0000`;
+  });
+  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, text: string, url: string) => {
+    const safe = safeUrl(url);
+    if (!safe) return text;
+    return `<a href="${safe}" target="_blank" rel="noreferrer">${text}</a>`;
+  });
+  s = s
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  s = s.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codeSpans[Number(i)]);
+  return s;
+}
+
+function isListLine(line: string): boolean {
+  return /^\s*[-*]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line);
+}
+
+function isBlockStart(line: string): boolean {
+  const t = line.trim();
+  return /^#{1,6}\s+/.test(t) || t.startsWith('|') || t.startsWith('```')
+    || isListLine(line) || /^\s*---+\s*$/.test(line);
 }
 
 export function renderMarkdown(md: string): string {
-  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const { body } = splitFrontmatter(md.replace(/\r\n/g, '\n'));
+  const lines = body.replace(/\r\n/g, '\n').split('\n');
   const out: string[] = [];
   let i = 0;
   while (i < lines.length) {
@@ -54,11 +87,20 @@ export function renderMarkdown(md: string): string {
       out.push(`<ul>${items.join('')}</ul>`);
       continue;
     }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        items.push(`<li>${inline(esc(lines[i].replace(/^\s*\d+[.)]\s+/, '')))}</li>`);
+        i++;
+      }
+      out.push(`<ol>${items.join('')}</ol>`);
+      continue;
+    }
     if (/^\s*---+\s*$/.test(line)) { out.push('<hr>'); i++; continue; }
     if (!line.trim()) { i++; continue; }
     const buf: string[] = [line];
     i++;
-    while (i < lines.length && lines[i].trim() && !/^(#|\||- |\* |```)/.test(lines[i].trim())) {
+    while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) {
       buf.push(lines[i]); i++;
     }
     out.push(`<p>${inline(esc(buf.join(' ')))}</p>`);

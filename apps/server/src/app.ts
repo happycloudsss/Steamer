@@ -2,18 +2,19 @@ import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { extname, join, resolve } from 'node:path';
+import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  applySpecPatch, computePreflight, parseDetailFile, parseSpecFile, parseYaml, renderMarkdown, serializeSpec,
+  applySpecPatch, computePreflight, parseDetailFile, parseSpecFile, parseYaml, renderMarkdown, serializeSpec, splitFrontmatter,
   type LintIssue, type ParsedSpec, type SpecPatch,
 } from '@steamer/core';
 import {
-  addAnnotation, buildLintContext, commitDiff, computeCascadeImpact, deleteDraft, draftFile,
-  ensureDefaultAdapters, getIndexVersion, listDrafts, listTasks, getTask,
+  addAnnotation, buildLintContext, cancelTask, checkCliHealth, commitDiff, computeCascadeImpact, deleteDraft, draftFile,
+  ensureDefaultAdapters, getIndexVersion, hasAdapter, isIntent, listDrafts, listTasks, getTask,
   loadAnnotations, manifestExists, proposeDiff,
   readLintCounts, readLintIssues, readManifestFromDb, readProjectConfig, readSpecsFromDb,
   openReadonlyDb, refresh, SANDBOX_SLOTS, startIntent, subscribe, writeProjectConfig, countRunningTasks,
+  readRelationsLayout, writeRelationsLayout, clearRelationsLayout,
   type Intent, type ContextTarget,
 } from '@steamer/node';
 import { getRoot, getWorkspaceInfo, initWorkspace, openWorkspace } from './state.js';
@@ -23,6 +24,71 @@ const SANDBOX_HEADERS = { 'x-content-type-options': 'nosniff' };
 export const app = new Hono();
 
 ensureDefaultAdapters();
+
+app.onError((err: any, c) => {
+  console.error('[steamer] 未处理异常:', err);
+  return c.json({ error: err?.message ?? 'Internal Server Error' }, 500);
+});
+
+/* ============ A2/N7：本地 API Host/Origin 与 Content-Type 防护 ============ */
+function parseHostHeader(raw: string | undefined): { hostname: string; port: string } | null {
+  if (!raw) return null;
+  const value = raw.trim();
+  if (!value) return null;
+  if (value === '::1') return { hostname: '::1', port: '80' };
+  try {
+    const u = new URL(`http://${value}`);
+    return {
+      hostname: u.hostname.replace(/^\[|\]$/g, '').toLowerCase(),
+      port: u.port || '80',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+}
+
+app.use('/api/*', async (c, next) => {
+  const method = c.req.method.toUpperCase();
+  // N7：/api/* 的 Host 必须是本机回环，防御 DNS rebinding（Host 与 Origin 均为攻击者域名）
+  const rawHost = c.req.header('host') ?? new URL(c.req.url).host;
+  const reqHost = parseHostHeader(rawHost);
+  if (!reqHost || !isLoopbackHostname(reqHost.hostname)) {
+    return c.json({ error: '拒绝非本机 Host 请求' }, 403);
+  }
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+  const origin = c.req.header('origin');
+  if (origin !== undefined && origin !== '') {
+    let parsed: URL;
+    try { parsed = new URL(origin); } catch { return c.json({ error: '非法 Origin' }, 403); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return c.json({ error: '拒绝跨站写请求' }, 403);
+    const originHostname = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (!isLoopbackHostname(originHostname)) return c.json({ error: '拒绝跨站写请求' }, 403);
+    const originPort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+    const sameAsHost = originHostname === reqHost.hostname && originPort === reqHost.port;
+    // 开发模式 Vite 代理：仅放行 localhost/127.0.0.1:5173 这一个 dev origin
+    const devOrigin = (originHostname === 'localhost' || originHostname === '127.0.0.1') && originPort === '5173';
+    if (!sameAsHost && !devOrigin) return c.json({ error: '拒绝跨站写请求' }, 403);
+  }
+  if (method === 'POST' || method === 'PUT' || method === 'PATCH') {
+    const path = c.req.path;
+    const bodylessAction = path === '/api/refresh' || /^\/api\/tasks\/[^/]+\/cancel$/.test(path);
+    if (!bodylessAction) {
+      const ct = (c.req.header('content-type') ?? '').toLowerCase().split(';')[0].trim();
+      if (ct !== 'application/json') {
+        return c.json({ error: '请求 Content-Type 必须为 application/json' }, 415);
+      }
+    }
+  }
+  return next();
+});
+
+function safeDecode(s: string): string | null {
+  try { return decodeURIComponent(s); } catch { return null; }
+}
 
 function dbFile() {
   return `${getRoot()}/.steamer/index.db`;
@@ -66,9 +132,16 @@ app.post('/api/workspace/open', async c => {
   const body = await c.req.json().catch(() => ({}));
   const r = openWorkspace(String(body.path ?? ''));
   if (!r.ok) return c.json({ ok: false, error: r.error }, 400);
-  const res = await refresh(getRoot());
-  return c.json({ ok: true, workspace: getWorkspaceInfo(), refresh: { version: res.version, stale: res.stale, lint: res.lint } });
+  try {
+    const res = await refresh(getRoot());
+    return c.json({ ok: true, workspace: getWorkspaceInfo(), refresh: { version: res.version, stale: res.stale, lint: res.lint, skipped: !!res.skipped, diagnostics: res.diagnostics } });
+  } catch (e: any) {
+    return c.json({ ok: false, error: `索引刷新失败: ${e?.message ?? String(e)}` }, 500);
+  }
 });
+
+/* ============ N14：适配器健康检查 ============ */
+app.get('/api/cli/health', c => c.json(checkCliHealth(getRoot())));
 
 app.get('/api/settings', c => {
   const config = readProjectConfig(getRoot());
@@ -81,9 +154,24 @@ app.get('/api/settings', c => {
 });
 
 app.put('/api/settings', async c => {
-  const patch = await c.req.json().catch(() => ({}));
-  const saved = writeProjectConfig(getRoot(), patch);
-  return c.json({ ok: true, config: saved, configPath: '.steamer/config.json' });
+  let patch: any;
+  try { patch = await c.req.json(); } catch { return c.json({ error: '请求体必须是合法 JSON 对象' }, 400); }
+  try {
+    const saved = writeProjectConfig(getRoot(), patch);
+    return c.json({ ok: true, config: saved, configPath: '.steamer/config.json' });
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? String(e) }, 400);
+  }
+});
+
+/* ============ D4：手动刷新索引 ============ */
+app.post('/api/refresh', async c => {
+  try {
+    const res = await refresh(getRoot());
+    return c.json({ ok: true, ...res });
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? String(e) }, 500);
+  }
 });
 
 /* ============ manifest ============ */
@@ -153,11 +241,18 @@ function lanesMeta() {
   };
 }
 
-function rollupEntityCompleteness(e: any): string {
+function rollupEntityCompleteness(e: any): 'none' | 'unknown' | 'partial' | 'complete' {
   const rank: Record<string, number> = { none: 0, unknown: 1, partial: 2, complete: 3 };
   const list = Object.values(e.impl ?? {}) as any[];
   if (!list.length) return 'none';
-  return list.reduce((a: string, b: any) => (rank[a] <= rank[b.completeness] ? a : b.completeness), 'complete');
+  let worst: 'none' | 'unknown' | 'partial' | 'complete' = 'complete';
+  for (const b of list) {
+    const c = typeof b?.completeness === 'string' && b.completeness in rank
+      ? b.completeness as 'none' | 'unknown' | 'partial' | 'complete'
+      : 'unknown';
+    if (rank[c] < rank[worst]) worst = c;
+  }
+  return worst;
 }
 
 app.get('/api/manifest/entity/:name', c => {
@@ -203,6 +298,21 @@ app.get('/api/manifest/entity/:name', c => {
 });
 
 /* ============ relations ============ */
+function edgeKeyBase(e: { from: string; to: string; kind: string; field?: string }): string {
+  return `${e.from}|${e.to}|${e.kind}|${e.field ?? ''}`;
+}
+
+/** 为派生关系补稳定 id（布局以 id 为 key；同 key 重复边追加确定性序号） */
+function withEdgeIds<T extends { from: string; to: string; kind: string; field?: string }>(edges: T[]): (T & { id: string })[] {
+  const seen = new Map<string, number>();
+  return edges.map(e => {
+    const base = edgeKeyBase(e);
+    const n = (seen.get(base) ?? 0) + 1;
+    seen.set(base, n);
+    return { ...e, id: n === 1 ? base : `${base}#${n}` };
+  });
+}
+
 app.get('/api/relations', c => {
   const m = readManifestOrThrow();
   if (!m) return c.json({ nodes: [], edges: [], contexts: [], selected: 'all' });
@@ -220,7 +330,7 @@ app.get('/api/relations', c => {
   let visible = nodes;
   if (contextParam && contextParam !== 'all') visible = nodes.filter(n => n.context === contextParam);
   const ids = new Set(visible.map(n => n.id));
-  const edges = m.relations.filter(e => ids.has(e.from) && ids.has(e.to));
+  const edges = withEdgeIds(m.relations.filter(e => ids.has(e.from) && ids.has(e.to)));
   return c.json({
     nodes: visible,
     allNodes: nodes,
@@ -233,6 +343,21 @@ app.get('/api/relations', c => {
       { kind: 'bindsTo', label: 'bindsTo', style: 'dotted' },
     ],
   });
+});
+
+/* ============ relations layout (独立于关系存储) ============ */
+app.get('/api/layout/relations', c => c.json(readRelationsLayout(getRoot())));
+
+app.put('/api/layout/relations', async c => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '布局数据格式非法' }, 400);
+  const layout = writeRelationsLayout(getRoot(), { nodes: body.nodes, edges: body.edges });
+  return c.json({ ok: true, layout });
+});
+
+app.delete('/api/layout/relations', c => {
+  clearRelationsLayout(getRoot());
+  return c.json({ ok: true });
 });
 
 /* ============ spec / detail ============ */
@@ -258,7 +383,8 @@ app.get('/api/detail/*', c => {
   const m = readManifestOrThrow();
   if (!m) return c.json({ error: '索引为空' }, 404);
   const rawPath = c.req.path.replace(/^\/api\/detail\//, '');
-  const key = decodeURIComponent(rawPath);
+  const key = safeDecode(rawPath);
+  if (key === null) return c.json({ error: '非法编码路径' }, 400);
   const record = Object.values(m.details).find(d =>
     d.path === key || d.name === key || d.path === `details/${key}` || (d.path ?? '').endsWith(`/${key}`),
   );
@@ -267,8 +393,14 @@ app.get('/api/detail/*', c => {
   if (!existsSync(full)) return c.json({ error: `文件不存在: ${record.path}` }, 404);
   const raw = readFileSync(full, 'utf8');
   const parsed = parseDetailFile({ path: record.path, content: raw });
+  let fmTitle: string | undefined;
+  try {
+    const { data: fm } = splitFrontmatter(raw);
+    if (fm?.title !== undefined && fm?.title !== null && String(fm.title).trim()) fmTitle = String(fm.title);
+  } catch { /* ignore */ }
+  const title = fmTitle ?? parsed.title ?? record.title ?? record.name;
   return c.json({
-    name: record.name, path: record.path, kind: record.kind, status: record.status,
+    name: record.name, title, path: record.path, kind: record.kind, status: record.status,
     bindsTo: record.bindsTo, tension: record.tension, summary: record.summary,
     layers: record.layers, raw, html: renderMarkdown(raw), parsed,
   });
@@ -500,33 +632,52 @@ app.post('/api/diff/commit', async c => {
   const body = await c.req.json().catch(() => ({}));
   const resolved = await resolveProposedContent(body);
   if ('error' in resolved) return c.json({ error: resolved.error }, 400);
+  let committed;
+  try {
+    committed = commitDiff(getRoot(), resolved.path, resolved.content, body.author ?? 'web');
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? String(e) }, 400);
+  }
   try {
     const m = readManifestOrThrow();
     const cascade = m ? computeCascadeImpact(m, resolved.path, resolved.content) : { affectedEntities: [], message: '' };
-    const committed = commitDiff(getRoot(), resolved.path, resolved.content, body.author ?? 'web');
     const res = await refresh(getRoot());
     return c.json({
       ok: true, written: true, path: committed.path,
       additions: committed.additions, deletions: committed.deletions,
-      cascade, refresh: { version: res.version, stale: res.stale, lint: res.lint },
+      cascade, refresh: { version: res.version, stale: res.stale, lint: res.lint, skipped: !!res.skipped, diagnostics: res.diagnostics },
     });
   } catch (e: any) {
-    return c.json({ error: e?.message ?? String(e) }, 400);
+    return c.json({ error: `索引刷新失败: ${e?.message ?? String(e)}`, written: true, path: committed.path }, 500);
   }
 });
 
 /* ============ intent / tasks ============ */
+function validateIntentTarget(intent: Intent, target: ContextTarget): string | undefined {
+  const entityRequired: Intent[] = ['replay-entity', 'gen-impl', 'gen-pseudo', 'revise-detail'];
+  if (entityRequired.includes(intent) && !(target.entity ?? '').trim()) return `${intent} 需要 entity`;
+  if (intent === 'revise-detail' && !(target.detail ?? '').trim()) return 'revise-detail 需要 detail';
+  return undefined;
+}
+
 app.post('/api/intent/:intent', async c => {
-  const intent = c.req.param('intent') as Intent;
+  const rawIntent = c.req.param('intent');
+  if (!isIntent(rawIntent)) return c.json({ error: `未知意图: ${rawIntent}` }, 400);
+  const intent = rawIntent;
   const body = await c.req.json().catch(() => ({}));
   const target: ContextTarget = {
     entity: body.entity, stack: body.stack, detail: body.detail, path: body.path,
     effectWish: body.effectWish,
   };
+  const argError = validateIntentTarget(intent, target);
+  if (argError) return c.json({ error: argError }, 400);
+  const adapterName = body.adapter ?? readProjectConfig(getRoot()).cli?.adapter ?? 'mock';
+  if (!hasAdapter(adapterName)) return c.json({ error: `未注册适配器: ${adapterName}` }, 400);
   try {
-    const { taskId, promise } = startIntent(getRoot(), body.adapter, body.project ?? 'default', intent, target, {
+    const { taskId, promise } = startIntent(getRoot(), adapterName, body.project ?? 'default', intent, target, {
       resumeId: body.resumeId,
       effectWish: body.effectWish,
+      params: body && typeof body === 'object' && !Array.isArray(body) ? body : undefined,
     });
     promise.catch(() => { /* 错误已记录到 task logs，通过 SSE task.done 通知前端 */ });
     return c.json({ ok: true, taskId, status: 'running' });
@@ -548,6 +699,13 @@ app.get('/api/tasks/:id', c => {
   const task = getTask(getRoot(), c.req.param('id'));
   if (!task) return c.json({ error: '任务不存在' }, 404);
   return c.json(task);
+});
+
+app.post('/api/tasks/:id/cancel', async c => {
+  const id = c.req.param('id');
+  const r = cancelTask(getRoot(), id);
+  if (!r.ok) return c.json({ error: r.error ?? '任务不存在' }, r.error === '任务不存在' ? 404 : 400);
+  return c.json({ ok: true, taskId: id, status: r.status });
 });
 
 /* ============ events SSE ============ */
@@ -601,7 +759,8 @@ app.delete('/api/sandbox/drafts/:name', c => {
 });
 
 app.get('/sandbox-static/*', c => {
-  const pathname = decodeURIComponent(new URL(c.req.url).pathname);
+  const pathname = safeDecode(new URL(c.req.url).pathname);
+  if (pathname === null) return c.text('bad request', 400);
   const rest = pathname.replace(/^\/sandbox-static\//, '');
   const slash = rest.indexOf('/');
   if (slash <= 0) return c.text('not found', 404);
@@ -628,14 +787,16 @@ app.get('/sandbox-static/*', c => {
 /* ============ git status (沙箱零写入证据) ============ */
 app.get('/api/git/status', async c => {
   const root = getRoot();
-  if (!existsSync(`${root}/.git`)) {
-    return c.json({ repo: false, ok: false, clean: true, output: '当前文件夹不是 git 仓库', specsChanged: false });
-  }
-  const run = (args: string[]) => new Promise<{ ok: boolean; out: string }>(resolveP => {
-    execFile('git', args, { cwd: root }, (err, stdout, stderr) => {
-      resolveP({ ok: !err, out: (stdout || '') + (stderr || '') });
+  const run = (args: string[]) => new Promise<{ ok: boolean; out: string; onlyOut: string }>(resolveP => {
+    execFile('git', args, { cwd: root, windowsHide: true }, (err, stdout, stderr) => {
+      resolveP({ ok: !err, out: (stdout || '') + (stderr || ''), onlyOut: stdout || '' });
     });
   });
+  // H4：用 git rev-parse 判断仓库（支持 monorepo 子目录 / worktree .git 文件），非 git 环境不崩溃
+  const inside = await run(['rev-parse', '--is-inside-work-tree']);
+  if (!inside.ok || inside.onlyOut.trim() !== 'true') {
+    return c.json({ repo: false, ok: false, clean: true, output: '当前文件夹不是 git 仓库', specsChanged: false });
+  }
   const st = await run(['status', '--porcelain']);
   const specs = await run(['status', '--porcelain', '--', 'specs', 'details', 'architecture', 'adr']);
   return c.json({
@@ -653,11 +814,17 @@ const __dirname = fileURLToPath(new URL('.', import.meta.url));
 const webDist = resolve(__dirname, '../../../packages/web/dist');
 
 app.get('*', c => {
-  const pathname = decodeURIComponent(new URL(c.req.url).pathname);
+  const pathname = safeDecode(new URL(c.req.url).pathname);
+  if (pathname === null) return c.json({ error: '非法编码路径' }, 400);
   if (pathname.startsWith('/api/')) return c.json({ error: 'not found' }, 404);
   let file = resolve(webDist, `.${pathname}`);
-  if (!file.startsWith(webDist)) return c.text('forbidden', 403);
-  if (!existsSync(file) || statSync(file).isDirectory()) file = join(webDist, 'index.html');
+  // N26：边界检查（避免 dist 兄弟目录如 dist2 绕过前缀判断）
+  if (file !== webDist && !file.startsWith(webDist + sep)) return c.text('forbidden', 403);
+  let usedFallback = false;
+  if (!existsSync(file) || statSync(file).isDirectory()) {
+    file = join(webDist, 'index.html');
+    usedFallback = true;
+  }
   if (!existsSync(file)) {
     return c.text('Steamer web 尚未构建：请在仓库根运行 npm run build，或开发模式运行 npm run dev:web', 404);
   }
@@ -667,7 +834,17 @@ app.get('*', c => {
     '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml',
     '.png': 'image/png', '.woff2': 'font/woff2',
   };
-  return new Response(readFileSync(file), { headers: { 'content-type': mime[ext] ?? 'application/octet-stream' } });
+  // H5：带内容 hash 的静态资源长缓存 immutable；入口 html 不缓存
+  const hashed = !usedFallback && /-[A-Za-z0-9_-]{6,}\.[A-Za-z0-9]+$/.test(pathname) && pathname.startsWith('/assets/');
+  const cacheControl = hashed
+    ? 'public, max-age=31536000, immutable'
+    : (ext === '.html' ? 'no-cache' : 'public, max-age=3600');
+  return new Response(readFileSync(file), {
+    headers: {
+      'content-type': mime[ext] ?? 'application/octet-stream',
+      'cache-control': cacheControl,
+    },
+  });
 });
 
 export type AppType = typeof app;

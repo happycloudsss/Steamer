@@ -8,7 +8,7 @@
   "theme": "light",
   "cli": {
     "bin": "zcode",
-    "mode": "yolo",
+    "mode": "plan",
     "outputFormat": "stream-json",
     "packetAsFile": true,
     "timeoutMs": 600000,

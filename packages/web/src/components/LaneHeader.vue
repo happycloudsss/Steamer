@@ -19,11 +19,11 @@ defineProps<{ groups: LaneGroup[] }>();
 </template>
 
 <style scoped>
-.lane-groups th { text-align: center; font-size: 11px; border-bottom: 1px solid var(--line); }
+.lane-groups th { text-align: center; font-size: 11px; border-bottom: 1px solid var(--line); padding: 7px 6px; white-space: nowrap; }
 .lane-group.g-backend { background: #F3F8FF; color: #2366C9; }
 .lane-group.g-frontend { background: #F3FBF6; color: #148049; }
 .lane-group.g-arch { background: #F8F5FF; color: #5B3FBF; }
-.lane-cols th { text-align: center; font-size: 10.5px; background: #FAFBFD; color: var(--t2); font-weight: 500; }
+.lane-cols th { text-align: center; font-size: 10.5px; background: #FAFBFD; color: var(--t2); font-weight: 500; padding: 6px 6px; white-space: nowrap; min-width: 58px; }
 .lane-col.g-backend { background: #F8FBFF; }
 .lane-col.g-frontend { background: #F8FDFA; }
 .lane-col.g-arch { background: #FBF9FF; }

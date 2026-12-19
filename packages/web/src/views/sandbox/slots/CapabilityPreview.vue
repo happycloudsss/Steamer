@@ -132,8 +132,10 @@ onMounted(() => load(props.entity));
 .cap-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr); gap: 14px; align-items: start; }
 .field-row { display: grid; grid-template-columns: 170px 1fr; gap: 8px; align-items: center; margin-bottom: 8px; }
 .field-row label { font-size: 12px; }
-.field-control { display: flex; align-items: center; gap: 6px; }
-.req { color: var(--red); font-size: 10px; }
+.field-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.field-control > .muted, .field-control > .req { white-space: nowrap; flex: 0 0 auto; }
+.field-control > :first-child { min-width: 0; flex: 1; }
+.req { color: var(--red); font-size: 10px; white-space: nowrap; }
 .fake-tag { display: inline-flex; align-items: center; font-size: 11px; padding: 2px 9px; border-radius: 11px; border: 1px solid; }
 .inv-row { font-size: 11.5px; padding: 3px 0; }
 .kv { display: flex; justify-content: space-between; gap: 10px; font-size: 11.5px; padding: 2px 0; }

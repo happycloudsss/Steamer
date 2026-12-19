@@ -9,23 +9,30 @@ const emit = defineEmits<{ (e: 'update:entity', v: string): void }>();
 const model = ref<any | null>(null);
 const step = ref(0);
 
-const steps = [
-  { actor: 'A', title: 'A 读取聚合', text: '读取 Lot#1，version = 1（假数据）', kind: 'info' },
-  { actor: 'B', title: 'B 读取聚合', text: '读取 Lot#1，version = 1（与 A 拿到同一快照）', kind: 'info' },
-  { actor: 'A', title: 'A 提交修改', text: '携带 version=1 写入 → 成功，version 1 → 2', kind: 'ok' },
-  { actor: 'B', title: 'B 提交修改', text: '携带 version=1 写入 → 冲突！version 不匹配（冲突点）', kind: 'conflict' },
-  { actor: 'B', title: 'B 重试（重新加载后重放命令）', text: '重新读取 version=2，重放命令；最多重试 3 次（来自 detail）', kind: 'retry' },
-  { actor: 'B', title: 'B 重试结果', text: '成功：version 2 → 3（或超过重试上限返回 409）', kind: 'ok' },
-];
+const steps = computed(() => {
+  const target = props.entity || '实体';
+  const idLabel = `${target}#1`;
+  return [
+    { actor: 'A', title: 'A 读取聚合', text: `读取 ${idLabel}，version = 1（假数据）`, kind: 'info' },
+    { actor: 'B', title: 'B 读取聚合', text: `读取 ${idLabel}，version = 1（与 A 拿到同一快照）`, kind: 'info' },
+    { actor: 'A', title: 'A 提交修改', text: '携带 version=1 写入 → 成功，version 1 → 2', kind: 'ok' },
+    { actor: 'B', title: 'B 提交修改', text: '携带 version=1 写入 → 冲突！version 不匹配（冲突点）', kind: 'conflict' },
+    { actor: 'B', title: 'B 重试（重新加载后重放命令）', text: '重新读取 version=2，重放命令；最多重试 3 次（来自 detail）', kind: 'retry' },
+    { actor: 'B', title: 'B 重试结果', text: '成功：version 2 → 3（或超过重试上限返回 409）', kind: 'ok' },
+  ];
+});
 
 async function load(entity: string) {
   if (!entity) return;
   try { model.value = await apiGet(`/api/sandbox/model/${encodeURIComponent(entity)}`); } catch { model.value = null; }
   step.value = 0;
 }
-const visibleSteps = computed(() => steps.slice(0, step.value + 1));
-const currentStep = computed(() => steps[step.value]);
+const visibleSteps = computed(() => steps.value.slice(0, step.value + 1));
+const currentStep = computed(() => steps.value[step.value]);
 const actorColor = (a: string) => a === 'A' ? '#2B7FFF' : '#6B4DC4';
+const retrySummary = computed(() =>
+  String(model.value?.retryDetail?.summary || '重新加载聚合后重放命令，重试上限与失败返回由 detail 定义').replace(/[。.]+$/, ''),
+);
 
 watch(() => props.entity, load);
 onMounted(() => load(props.entity));
@@ -38,7 +45,7 @@ onMounted(() => load(props.entity));
       <span class="muted">选择实体：</span>
       <NSelect size="small" style="width: 190px" :value="entity" :options="entities.map(e => ({ label: e, value: e }))" @update:value="(v: string) => emit('update:entity', v)" />
       <span v-if="model?.retryDetail" class="chip b">detail: {{ model.retryDetail.name }}</span>
-      <span class="muted">{{ model?.retryDetail?.summary || '基于乐观锁 version 冲突的编排时序（假数据）' }}</span>
+      <span class="muted">{{ (model?.retryDetail?.summary || '基于乐观锁 version 冲突的编排时序（假数据）').replace(/[。.]+$/, '') }}。</span>
     </div>
 
     <div class="card card-pad">
@@ -76,8 +83,7 @@ onMounted(() => load(props.entity));
       </div>
       <div class="divider"></div>
       <div class="muted">
-        实现细节来自 behavior detail（并发/重试）：{{ model?.retryDetail?.summary || '重新加载聚合后重放命令，重试上限与失败返回由 detail 定义' }}。
-        故事板只做视觉编排，不替代真实并发测试。
+        实现细节来自 behavior detail（并发/重试）：{{ retrySummary }}。故事板只做视觉编排，不替代真实并发测试。
       </div>
     </div>
   </div>

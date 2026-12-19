@@ -20,10 +20,12 @@ export function openDb(path: string): DatabaseSync {
 
 /** 只读连接（API/查询层只用它；不执行 PRAGMA 写入/建表，确保 index.db 仅 refresh 写） */
 export function openReadonlyDb(path: string): DatabaseSync {
+  // D5：绝不回退读写连接（否则会静默创建/修改 index.db），失败显式报错
+  if (!existsSync(path)) throw new Error(`索引数据库不存在，无法只读打开: ${path}`);
   try {
     return new (DatabaseSync as any)(path, { readOnly: true });
-  } catch {
-    return new DatabaseSync(path);
+  } catch (err: any) {
+    throw new Error(`只读打开索引数据库失败: ${path}: ${err?.message ?? err}`);
   }
 }
 
@@ -83,8 +85,13 @@ export function writeManifestToDb(db: DatabaseSync, manifest: Manifest, parsedSp
     db.exec('DELETE FROM architecture');
     db.exec('DELETE FROM specs');
     if (parsedSpecs) {
-      const insS = db.prepare('INSERT INTO specs(name,json) VALUES(?,?)');
-      for (const s of parsedSpecs.slice().sort((a, b) => a.name.localeCompare(b.name))) {
+      // N1：按路径排序后同名只保留第一个，主键绝不因重复 spec 失败
+      const insS = db.prepare('INSERT OR IGNORE INTO specs(name,json) VALUES(?,?)');
+      const sorted = parsedSpecs.slice().sort((a, b) => (a.path ?? a.name).localeCompare(b.path ?? b.name));
+      const seen = new Set<string>();
+      for (const s of sorted) {
+        if (seen.has(s.name)) continue;
+        seen.add(s.name);
         insS.run(s.name, stableStringify(s));
       }
     }

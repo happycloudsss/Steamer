@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onErrorCaptured, onMounted, ref, watch 
 import { NButton, NModal } from 'naive-ui';
 import { apiGet } from '@/api/client';
 import { workspace, reloadSummary } from '@/stores/workspace';
+import { loadDetailIndex, resolveUiDetailName } from '@/stores/details';
 import IntentButton from '@/components/IntentButton.vue';
 import EmptyState from '@/components/EmptyState.vue';
 import CapabilityPreview from './slots/CapabilityPreview.vue';
@@ -14,7 +15,8 @@ import DraftPanel from './DraftPanel.vue';
 const slots = ref<any[]>([]);
 const activeSlot = ref('capability');
 const entities = ref<string[]>([]);
-const focusEntity = ref('Lot');
+const focusEntity = ref('');
+const focusUiDetail = computed(() => resolveUiDetailName(focusEntity.value));
 const slotError = ref('');
 const gitOpen = ref(false);
 const gitData = ref<any | null>(null);
@@ -37,7 +39,7 @@ async function load() {
     ]);
     slots.value = s.slots ?? [];
     entities.value = (mx.rows ?? []).map((r: any) => r.name);
-    if (!entities.value.includes(focusEntity.value)) focusEntity.value = entities.value[0] ?? '';
+    if (!focusEntity.value || !entities.value.includes(focusEntity.value)) focusEntity.value = entities.value[0] ?? '';
   } catch { /* ignore */ }
 }
 
@@ -68,6 +70,7 @@ async function openGit() {
 
 watch(() => workspace.dirtyVersion, load);
 onMounted(async () => {
+  loadDetailIndex();
   await load();
   await reloadSummary();
 });
@@ -128,7 +131,7 @@ onMounted(async () => {
       <IntentButton
         intent="revise-detail"
         :entity="focusEntity"
-        :detail="`${focusEntity.toLowerCase()}-ui`"
+        :detail="focusUiDetail"
         label="沉淀到 UI detail"
         size="small"
         type="primary"

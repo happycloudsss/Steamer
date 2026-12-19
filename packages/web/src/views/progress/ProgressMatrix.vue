@@ -30,27 +30,49 @@ const groups: LaneGroup[] = [
 
 const visibleRows = computed(() => props.filterStale ? props.rows.filter(r => r.sync?.state === 'stale') : props.rows);
 
+const COMPLETENESS_RANK: Record<string, number> = { none: 0, unknown: 1, partial: 2, complete: 3 };
+
+function normCompleteness(v: unknown): string {
+  const c = String(v ?? '').trim();
+  return c in COMPLETENESS_RANK ? c : 'unknown';
+}
+
+function backendImplList(r: any): any[] {
+  return Object.values(r.impl ?? {}).filter((i: any) => i?.side === 'backend');
+}
+
+function backendImplCounts(r: any): Record<string, number> {
+  const counts: Record<string, number> = { complete: 0, partial: 0, unknown: 0, none: 0 };
+  for (const i of backendImplList(r)) counts[normCompleteness(i.completeness)]++;
+  return counts;
+}
+
 function backendImplState(r: any): string {
-  const list = Object.values(r.impl ?? {}) as any[];
-  const be = list.filter(i => i.side === 'backend');
+  const be = backendImplList(r);
   if (!be.length) return 'absent';
-  const rank: Record<string, number> = { none: 0, unknown: 1, partial: 2, complete: 3 };
-  const worst = be.reduce((a, b) => (rank[a] <= rank[b] ? a : b), 'complete');
-  if (worst === 'complete') return 'complete';
-  if (worst === 'partial') return 'partial';
-  if (worst === 'unknown') return 'unknown';
-  return 'none';
+  const counts = backendImplCounts(r);
+  // 取最差状态：none < unknown < partial < complete
+  for (const key of ['none', 'unknown', 'partial', 'complete']) {
+    if (counts[key] > 0) return key;
+  }
+  return 'unknown';
 }
 
 function implTooltip(r: any): string {
   const list = Object.values(r.impl ?? {}) as any[];
   if (!list.length) return '暂无实现';
-  return list.map(i => `${i.path} · completeness=${i.completeness} · sync=${i.sync}${i.specHashAtGen ? ' · specHash=' + i.specHashAtGen : ' · 缺 @specHash'}`).join('\n');
+  const be = backendImplList(r);
+  const counts = backendImplCounts(r);
+  const summary = be.length
+    ? `后端实现统计：complete ${counts.complete} / partial ${counts.partial} / unknown ${counts.unknown} / none ${counts.none}`
+    : '暂无后端实现';
+  const lines = list.map(i => `${i.path} · completeness=${normCompleteness(i.completeness)} · sync=${i.sync}${i.specHashAtGen ? ' · specHash=' + i.specHashAtGen : ' · 缺 @specHash'}`);
+  return [summary, ...lines].join('\n');
 }
 
 function cellState(r: any, key: string): string {
   switch (key) {
-    case 'spec': return r.spec?.state === 'done' ? 'complete' : (r.spec?.state ?? 'absent');
+    case 'spec': return r.spec?.state === 'done' ? 'done' : (r.spec?.state ?? 'absent');
     case 'pseudo': return r.pseudo?.state ?? 'absent';
     case 'impl': return backendImplState(r);
     case 'test': return r.test?.state ?? 'absent';
@@ -96,10 +118,10 @@ function cellTitle(r: any, key: string): string {
   <div class="card matrix-card">
     <div class="card-title" style="padding: 12px 14px 0">
       <b>三泳道进度矩阵</b>
-      <small>每格一个状态点（颜色+形状+tooltip）· 点格钻取 · 数据来自 SQLite 索引</small>
+      <small>悬停查看详情 · 点击格子跳转对应标签页 · 状态含义见下方图例</small>
     </div>
     <div v-if="!visibleRows.length" class="empty-note">
-      <EmptyState :title="filterStale ? '没有 stale 实体' : '暂无实体规格'" :description="filterStale ? '去掉筛选可查看全部实体' : '在 specs/ 添加 *.spec.md 后运行 refresh'" />
+      <EmptyState :title="filterStale ? '没有 stale 实体' : '暂无实体规格'" :description="filterStale ? '去掉筛选可查看全部实体' : '在 specs/ 添加 *.spec.md 后点击右上角「刷新索引」'" />
     </div>
     <div v-else class="table-wrap">
       <table class="matrix">
@@ -148,7 +170,9 @@ function cellTitle(r: any, key: string): string {
 .entity-name .name { font-weight: 650; font-size: 12.5px; }
 .entity-meta { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
 .ctx { font-size: 10px; color: var(--t3); }
-.cell { text-align: center; padding: 8px 4px; cursor: pointer; min-width: 42px; }
+.cell { text-align: center; padding: 8px 6px; cursor: pointer; min-width: 58px; }
+.cell.g-sync { min-width: 152px; }
+.cell.g-sync :deep(.dot-label) { white-space: nowrap; }
 .cell:hover { background: #EEF5FF !important; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; padding: 9px 14px; font-size: 10.5px; color: var(--t2); border-top: 1px solid var(--line); background: #FAFBFD; }
 .legend span { display: inline-flex; align-items: center; gap: 4px; }

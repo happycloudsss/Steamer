@@ -1,4 +1,5 @@
 import type { ArchRecord, EntityProgress, Manifest } from '@steamer/core';
+import type { CliConfig } from '../projectConfig.js';
 
 export type Intent =
   | 'revise-detail' | 'gen-pseudo' | 'gen-impl'
@@ -42,7 +43,10 @@ export interface ContextPacket {
   context: {
     spec?: string;
     specPath?: string;
+    pseudo?: string;
+    pseudoPath?: string;
     details?: DetailSlice[];
+    adr?: { id: string; title: string; path: string; content: string }[];
     preflight?: {
       backendGaps: string[];
       frontendGaps: string[];
@@ -72,6 +76,9 @@ export interface InvokeOpts {
   cwd: string;
   session?: SessionHandle;
   outputFormat?: 'stream-json' | 'text' | 'json';
+  timeoutMs?: number;
+  cli?: CliConfig;
+  signal?: AbortSignal;
   onChunk?: (chunk: string) => void;
   onLog?: (line: string) => void;
 }
@@ -89,7 +96,7 @@ export interface CliResult {
 }
 
 export type SessionKind = 'task' | 'chat';
-export type SessionStatus = 'running' | 'done' | 'failed';
+export type SessionStatus = 'running' | 'done' | 'failed' | 'cancelled' | 'interrupted';
 
 export interface SessionRow {
   id: string;
@@ -101,6 +108,7 @@ export interface SessionRow {
   status: SessionStatus;
   created_at: string;
   updated_at: string;
+  params?: Record<string, unknown>;
 }
 
 export interface TaskView extends SessionRow {
@@ -112,6 +120,7 @@ export interface TaskView extends SessionRow {
   duration_ms?: number;
   ok?: number;
   budget_level?: string;
+  params?: Record<string, unknown>;
   logs?: string[];
   isNewSession?: boolean;
 }

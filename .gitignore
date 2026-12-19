@@ -16,6 +16,7 @@ dist/
 .steamer/.agent-write.lock
 .steamer/annotations/
 .steamer/annotations.jsonl
+.steamer/layout/
 
 # examples 的运行时派生
 examples/*/.steamer/index.db*
@@ -25,5 +26,6 @@ examples/*/.steamer/sandbox/
 examples/*/.steamer/*.lock
 examples/*/.steamer/annotations/
 examples/*/.steamer/annotations.jsonl
+examples/*/.steamer/layout/
 .tmp/
 .tmp-test-*/
