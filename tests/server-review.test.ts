@@ -48,6 +48,99 @@ afterAll(() => {
   try { rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ }
 });
 
+describe('P2 数据模型 API 与 ER 布局', () => {
+  test('GET /api/schema 返回逻辑模型/约定/引用关系/DDL 状态，示例项目无 error', async () => {
+    const r = await app.request('/api/schema');
+    expect(r.status).toBe(200);
+    const j = await r.json() as any;
+    expect(j.models.map((m: any) => m.name).sort()).toEqual(['Equipment', 'Lot', 'OutboxEvent', 'QualityCheck', 'WorkOrder']);
+    expect(j.conventions.naming).toBe('snake_case');
+    expect(j.modelHash).toMatch(/^[a-f0-9]{16}$/);
+    expect(j.relations.some((e: any) => e.from === 'Lot' && e.to === 'WorkOrder' && e.refKind === 'physical')).toBe(true);
+    expect(j.relations.some((e: any) => e.from === 'Lot' && e.to === 'Equipment' && e.refKind === 'logical')).toBe(true);
+    expect(j.contexts).toEqual(['equipment', 'infra', 'production', 'quality']);
+    expect(j.ddl.exists).toBe(true);
+    expect(j.ddl.stale).toBe(false);
+    expect(j.ddl.files).toHaveLength(4);
+    expect(j.lint.ddl).toBe(0);
+    expect(j.issues.filter((i: any) => i.level === 'error')).toEqual([]);
+  });
+
+  test('GET /api/schema/model/:name 返回实体对应模型与 DDL 状态，未知模型 404', async () => {
+    const r = await app.request('/api/schema/model/Lot');
+    expect(r.status).toBe(200);
+    const j = await r.json() as any;
+    expect(j.model.table).toBe('lot');
+    expect(j.model.mapsTo).toBe('Lot');
+    expect(j.relations.length).toBeGreaterThanOrEqual(3);
+    expect(j.ddl.exists).toBe(true);
+    expect(j.ddl.tables.some((t: any) => t.name === 'lot' && t.primaryKey.includes('id'))).toBe(true);
+    const r404 = await app.request('/api/schema/model/NoSuch');
+    expect(r404.status).toBe(404);
+  });
+
+  test('GET /api/schema/export 导出 Mermaid 与 DBML；未知格式 400', async () => {
+    const r = await app.request('/api/schema/export?format=mermaid');
+    expect(r.status).toBe(200);
+    const j = await r.json() as any;
+    expect(j.filename).toBe('schema-er.mmd');
+    expect(j.content).toContain('erDiagram');
+    expect(j.content).toContain('production_lot }o--|| production_work_order : "work_order_id"');
+    expect(j.content).toContain('production_lot }o..|| equipment_equipment : "equipment_id (logical)"');
+
+    const rb = await app.request('/api/schema/export?format=dbml');
+    const jb = await rb.json() as any;
+    expect(jb.filename).toBe('schema.dbml');
+    expect(jb.content).toContain('Table production.lot {');
+    expect(jb.content).toContain('Ref: production.lot.work_order_id > production.work_order.id [delete: restrict]');
+
+    const bad = await app.request('/api/schema/export?format=mysql');
+    expect(bad.status).toBe(400);
+  });
+
+  test('GET /api/schema/diff 生成 PostgreSQL 增量迁移草稿（示例项目一致时无变更）', async () => {
+    const r = await app.request('/api/schema/diff');
+    expect(r.status).toBe(200);
+    const j = await r.json() as any;
+    expect(j.dialect).toBe('postgresql');
+    expect(j.modelHash).toMatch(/^[a-f0-9]{16}$/);
+    expect(j.hasChanges).toBe(false);
+    expect(j.manualNotes).toEqual([]);
+    expect(j.sql).toContain('-- @dialect postgresql');
+    expect(j.sql).toContain(`-- @modelHash ${j.modelHash}`);
+    expect(j.sql).toContain('无增量 DDL 变更');
+  });
+
+  test('POST /api/schema/ddl/validate 静态校验通过；未配置 STEAMER_PG_URL 时跳过真实库', async () => {
+    const prev = process.env.STEAMER_PG_URL;
+    delete process.env.STEAMER_PG_URL;
+    try {
+      const r = await jsonRequest('/api/schema/ddl/validate', 'POST', {});
+      expect(r.status).toBe(200);
+      const j = await r.json() as any;
+      expect(j.ok).toBe(true);
+      expect(j.ddlFiles).toHaveLength(4);
+      expect(j.postgresConfigured).toBe(false);
+      expect(j.postgres).toBeNull();
+    } finally {
+      if (prev !== undefined) process.env.STEAMER_PG_URL = prev;
+    }
+  });
+
+  test('PUT/GET/DELETE /api/layout/schema 保存与重置 ER 图布局', async () => {
+    const put = await jsonRequest('/api/layout/schema', 'PUT', { nodes: { Lot: { x: 120, y: 80 } } });
+    expect(put.status).toBe(200);
+    const got = await app.request('/api/layout/schema');
+    const j = await got.json() as any;
+    expect(j.scope).toBe('schema');
+    expect(j.nodes.Lot).toEqual({ x: 120, y: 80 });
+    const del = await app.request('/api/layout/schema', { method: 'DELETE' });
+    expect(del.status).toBe(200);
+    const after = await (await app.request('/api/layout/schema')).json() as any;
+    expect(after.nodes).toEqual({});
+  });
+});
+
 describe('A2 本地 API 来源与 Content-Type 防护', () => {
   test('跨站 Origin 的写请求 403（即使 Content-Type 正确）', async () => {
     const r = await jsonRequest('/api/diff/preview', 'POST', { path: 'specs/Lot.spec.md' }, { origin: 'http://evil.example' });

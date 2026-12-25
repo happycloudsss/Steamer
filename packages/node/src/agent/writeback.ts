@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'n
 import { hashContent, matchEntity, parseSpecFile } from '@steamer/core';
 import { scan, stampSpecHashContent } from '../scan.js';
 import { refresh } from '../refreshRunner.js';
+import { verifyPostgresDdl } from '../ddlVerify.js';
 import type { CliResult, ContextTarget } from './types.js';
 
 function normalizeRel(relFile: string): string {
@@ -84,6 +85,15 @@ export async function writeback(
   }
   const res = await refresh(root);
   if (res.refreshed) out.push('.steamer/index.db', '.steamer/manifest/');
+  if (intent === 'gen-ddl' && process.env.STEAMER_PG_URL) {
+    const ddl = scan(root).ddlFiles.map(f => f.path);
+    if (ddl.length) {
+      const verify = await verifyPostgresDdl(root, ddl);
+      log(verify.ok
+        ? `PostgreSQL 真实验证通过：${verify.tables.length} 张表（事务内回滚，无残留）`
+        : `PostgreSQL 真实验证失败：${verify.error ?? verify.reason ?? '未知错误'}`);
+    }
+  }
   for (const f of changed) {
     if (!f.startsWith('.steamer/sandbox/')) out.push(f);
   }

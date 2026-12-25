@@ -2,6 +2,8 @@ import type { LintContext, LintIssue, LintRule, ParsedSpec, SyncLintRule } from 
 import { findCycles } from '../graph.js';
 import { sectionTitleHasDomainKeyword, sectionTitleKind, type SectionKey } from '../parse.js';
 import { splitFrontmatter } from '../yaml.js';
+import { SCHEMA_RULES } from './schema-rules.js';
+import { DDL_RULES } from './ddl-rules.js';
 
 const KEYWORDS = new Set([
   'and', 'or', 'not', 'in', 'true', 'false', 'null', 'undefined', 'len', 'sum', 'min', 'max', 'abs',
@@ -492,4 +494,6 @@ export const R_ARCH_04: SyncLintRule = {
 export const DETERMINISTIC_RULES: LintRule[] = [
   R_LINK_01, R_LINK_02, R_STATE_01, R_REACH_01, R_INV_01, R_SYNC_01, R_COV_01, R_COV_02,
   R_PIPE_01, R_ENUM_01, R_DUP_01, R_DUP_02, R_PARSE_01, R_ARCH_01, R_ARCH_02, R_ARCH_03, R_ARCH_04,
+  ...SCHEMA_RULES,
+  ...DDL_RULES,
 ];

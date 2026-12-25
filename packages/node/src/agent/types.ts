@@ -4,11 +4,12 @@ import type { CliConfig } from '../projectConfig.js';
 export type Intent =
   | 'revise-detail' | 'gen-pseudo' | 'gen-impl'
   | 'replay-entity' | 'resolve-tension' | 'chat'
-  | 'lint-semantic' | 'gen-preview' | 'lint-fix';
+  | 'lint-semantic' | 'gen-preview' | 'lint-fix'
+  | 'gen-ddl';
 
 export const TASK_INTENTS: Intent[] = [
   'replay-entity', 'gen-impl', 'gen-pseudo', 'revise-detail', 'resolve-tension',
-  'lint-semantic', 'gen-preview',
+  'lint-semantic', 'gen-preview', 'gen-ddl',
 ];
 
 export const ALL_INTENTS: Intent[] = [
@@ -25,6 +26,29 @@ export interface ContextTarget {
   detail?: string;
   path?: string;
   effectWish?: string;
+  /** gen-ddl 目标方言；当前仅支持 postgresql */
+  dialect?: string;
+}
+
+export interface SchemaContextModel {
+  name: string;
+  table: string;
+  schema?: string;
+  path: string;
+  content: string;
+}
+
+export interface SchemaContext {
+  dialect: string;
+  modelHash: string;
+  conventionsPath?: string;
+  conventions?: string;
+  models: SchemaContextModel[];
+}
+
+export interface ExistingDdlFile {
+  path: string;
+  content: string;
 }
 
 export interface DetailSlice {
@@ -62,6 +86,10 @@ export interface ContextPacket {
     };
     annotations?: { target: string; tags: string[]; text: string }[];
     effectWish?: string;
+    schema?: SchemaContext;
+    existingDdl?: ExistingDdlFile[];
+    /** gen-ddl 修复轮：注入上一轮 R-DDL 校验问题 */
+    ddlIssues?: { ruleId: string; level: string; target: string; message: string }[];
   };
   constraints: string;
   outputExpected: string[];

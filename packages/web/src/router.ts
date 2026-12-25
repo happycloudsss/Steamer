@@ -17,6 +17,7 @@ const routes: RouteRecordRaw[] = [
       { path: 'details', name: 'details', component: () => import('@/views/details/DetailList.vue'), meta: { title: '设计细节' } },
       { path: 'detail/:path', name: 'detail-view', component: () => import('@/views/details/DetailView.vue'), meta: { title: '设计细节' } },
       { path: 'architecture', name: 'architecture', component: () => import('@/views/ArchitectureView.vue'), meta: { title: '架构设计' } },
+      { path: 'schema', name: 'schema', component: () => import('@/views/SchemaView.vue'), meta: { title: '数据模型' } },
       { path: 'adr/:id', name: 'adr', component: () => import('@/views/AdrView.vue'), meta: { title: '架构决策记录' } },
       { path: 'sandbox', name: 'sandbox', component: () => import('@/views/sandbox/SandboxView.vue'), meta: { title: '设计预览' } },
       { path: 'settings', name: 'settings', component: () => import('@/views/SettingsView.vue'), meta: { title: '设置' } },

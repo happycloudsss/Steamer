@@ -16,6 +16,9 @@ export interface RefreshInput {
   impls: ImplSource[];
   archFiles: SourceFile[];
   adrFiles: SourceFile[];
+  schemaModels?: SourceFile[];
+  schemaConventions?: SourceFile;
+  ddlFiles?: SourceFile[];
   now: () => string;
 }
 
@@ -255,7 +258,11 @@ export function rebuildIndexData(inp: RefreshInput): RebuildResult {
   }
 
   const relations: RelationEdge[] = parseRelations(uniqueSpecs, details, entityNames);
-  const allFiles = [...inp.specs, ...inp.details, ...inp.pseudos, ...inp.impls, ...inp.archFiles, ...inp.adrFiles];
+  const allFiles = [
+    ...inp.specs, ...inp.details, ...inp.pseudos, ...inp.impls, ...inp.archFiles, ...inp.adrFiles,
+    ...(inp.schemaModels ?? []), ...(inp.schemaConventions ? [inp.schemaConventions] : []),
+    ...(inp.ddlFiles ?? []),
+  ];
   const manifest: Manifest = {
     version: 1,
     updatedAt: maxMtime(allFiles, fallbackNow),

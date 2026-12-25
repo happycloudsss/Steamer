@@ -15,6 +15,16 @@ export interface RelationsLayoutPatch {
   edges?: Record<string, EdgeLayout>;
 }
 
+export interface SchemaLayout {
+  version: 1;
+  scope: 'schema';
+  updatedAt: string;
+  nodes: Record<string, LayoutPoint>;
+  edges: Record<string, EdgeLayout>;
+}
+
+export type SchemaLayoutPatch = RelationsLayoutPatch;
+
 const BLOCKED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_KEYS = 5000;
 const MAX_KEY_LEN = 256;
@@ -97,47 +107,83 @@ function sanitizeEdges(raw: unknown): Record<string, EdgeLayout> {
   return out;
 }
 
-/** 读取布局：文件缺失、损坏或版本不匹配时返回空布局（前端将回退自动布局） */
-export function readRelationsLayout(root: string): RelationsLayout {
-  const p = relationsLayoutPath(root);
-  if (!existsSync(p)) return emptyRelationsLayout();
+function graphLayoutPath(root: string, scope: 'relations' | 'schema'): string {
+  return `${root}/.steamer/layout/${scope}.json`;
+}
+
+function emptyGraphLayout(scope: 'relations' | 'schema') {
+  return { version: 1 as const, scope, updatedAt: '', nodes: {}, edges: {} };
+}
+
+function readGraphLayout<T extends 'relations' | 'schema'>(root: string, scope: T) {
+  const p = graphLayoutPath(root, scope);
+  if (!existsSync(p)) return emptyGraphLayout(scope) as T extends 'relations' ? RelationsLayout : SchemaLayout;
   try {
     const raw = JSON.parse(readFileSync(p, 'utf8'));
-    if (!isPlainObject(raw)) return emptyRelationsLayout();
-    if (raw.version !== 1 || raw.scope !== 'relations') return emptyRelationsLayout();
+    if (!isPlainObject(raw)) return emptyGraphLayout(scope) as T extends 'relations' ? RelationsLayout : SchemaLayout;
+    if (raw.version !== 1 || raw.scope !== scope) return emptyGraphLayout(scope) as T extends 'relations' ? RelationsLayout : SchemaLayout;
     return {
-      version: 1,
-      scope: 'relations',
+      version: 1 as const,
+      scope,
       updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
       nodes: sanitizeNodes(raw.nodes),
       edges: sanitizeEdges(raw.edges),
-    };
+    } as T extends 'relations' ? RelationsLayout : SchemaLayout;
   } catch {
-    return emptyRelationsLayout();
+    return emptyGraphLayout(scope) as T extends 'relations' ? RelationsLayout : SchemaLayout;
   }
 }
 
-/** 增量合并布局并原子落盘（筛选视图只提交子集，不会覆盖其他节点） */
-export function writeRelationsLayout(root: string, patch: RelationsLayoutPatch): RelationsLayout {
-  const current = readRelationsLayout(root);
-  const merged: RelationsLayout = {
-    version: 1,
-    scope: 'relations',
+function writeGraphLayout<T extends 'relations' | 'schema'>(root: string, scope: T, patch: RelationsLayoutPatch) {
+  const current = readGraphLayout(root, scope) as RelationsLayout | SchemaLayout;
+  const merged = {
+    version: 1 as const,
+    scope,
     updatedAt: new Date().toISOString(),
     nodes: { ...current.nodes, ...sanitizeNodes(patch?.nodes) },
     edges: { ...current.edges, ...sanitizeEdges(patch?.edges) },
   };
   const dir = `${root}/.steamer/layout`;
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  const p = relationsLayoutPath(root);
+  const p = graphLayoutPath(root, scope);
   const tmp = `${p}.tmp-${process.pid}`;
   writeFileSync(tmp, JSON.stringify(merged, null, 2) + '\n', 'utf8');
   renameSync(tmp, p);
-  return merged;
+  return merged as unknown as T extends 'relations' ? RelationsLayout : SchemaLayout;
+}
+
+function clearGraphLayout(root: string, scope: 'relations' | 'schema'): void {
+  const p = graphLayoutPath(root, scope);
+  if (existsSync(p)) rmSync(p, { force: true });
+}
+
+/** 读取布局：文件缺失、损坏或版本不匹配时返回空布局（前端将回退自动布局） */
+export function readRelationsLayout(root: string): RelationsLayout {
+  return readGraphLayout(root, 'relations');
+}
+
+/** 增量合并布局并原子落盘（筛选视图只提交子集，不会覆盖其他节点） */
+export function writeRelationsLayout(root: string, patch: RelationsLayoutPatch): RelationsLayout {
+  return writeGraphLayout(root, 'relations', patch);
 }
 
 /** 清空布局，回到自动布局 */
 export function clearRelationsLayout(root: string): void {
-  const p = relationsLayoutPath(root);
-  if (existsSync(p)) rmSync(p, { force: true });
+  clearGraphLayout(root, 'relations');
+}
+
+export function schemaLayoutPath(root: string): string {
+  return graphLayoutPath(root, 'schema');
+}
+
+export function readSchemaLayout(root: string): SchemaLayout {
+  return readGraphLayout(root, 'schema');
+}
+
+export function writeSchemaLayout(root: string, patch: SchemaLayoutPatch): SchemaLayout {
+  return writeGraphLayout(root, 'schema', patch);
+}
+
+export function clearSchemaLayout(root: string): void {
+  clearGraphLayout(root, 'schema');
 }

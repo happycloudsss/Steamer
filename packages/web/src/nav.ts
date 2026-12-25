@@ -10,6 +10,7 @@ export const NAV: NavItem[] = [
   { label: '实体', path: '/entities', group: '规格资产', icon: 'box' },
   { label: '设计细节', path: '/details', group: '规格资产', icon: 'book' },
   { label: '架构设计', path: '/architecture', group: '规格资产', icon: 'layers' },
+  { label: '数据模型', path: '/schema', group: '规格资产', icon: 'db' },
   { label: '设计预览', path: '/sandbox', group: '设计辅助', icon: 'eye' },
   { label: '设置', path: '/settings', group: '系统', icon: 'settings' },
 ];

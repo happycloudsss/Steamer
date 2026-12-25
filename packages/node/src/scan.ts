@@ -10,6 +10,9 @@ export interface ScanResult {
   impls: ImplSource[];
   archFiles: SourceFile[];
   adrFiles: SourceFile[];
+  schemaModels: SourceFile[];
+  schemaConventions?: SourceFile;
+  ddlFiles: SourceFile[];
 }
 
 function toPosix(p: string): string {
@@ -77,11 +80,15 @@ const EXT_STACK: Record<string, string> = {
   '.go': 'go', '.java': 'java', '.kt': 'kotlin', '.rs': 'rust', '.cs': 'cs', '.vue': 'vue3',
 };
 
-/** 白名单扫描：specs/ details/ architecture/ adr/ src/ assets/pdl/（.steamer/ 永不在内） */
+/** 白名单扫描：specs/ details/ schema/ architecture/ adr/ src/ assets/pdl/（.steamer/ 永不在内） */
 export function scan(root: string): ScanResult {
   const specs = walk(root, 'specs', (_r, n) => n.endsWith('.spec.md')).map(f => readSource(root, f));
   const details = walk(root, 'details', (_r, n) => n.endsWith('.detail.md')).map(f => readSource(root, f));
   const pseudos = walk(root, 'assets/pdl', (_r, n) => n.endsWith('.pdl.md')).map(f => readSource(root, f));
+  const schemaModels = walk(root, 'schema', (_r, n) => n.endsWith('.model.md')).map(f => readSource(root, f));
+  const conventionsPath = join(root, 'schema', 'conventions.md');
+  const schemaConventions = existsSync(conventionsPath) ? readSource(root, conventionsPath) : undefined;
+  const ddlFiles = walk(root, 'db/ddl', (_r, n) => n.toLowerCase().endsWith('.sql')).map(f => readSource(root, f));
   const archFiles = walk(root, 'architecture', (_r, n) => n.endsWith('.md') || n.endsWith('.json')).map(f => readSource(root, f));
   const adrFiles = walk(root, 'adr', (_r, n) => n.endsWith('.md')).map(f => readSource(root, f));
 
@@ -110,7 +117,7 @@ export function scan(root: string): ScanResult {
     };
     return rec;
   });
-  return { specs, details, pseudos, impls, archFiles, adrFiles };
+  return { specs, details, pseudos, impls, archFiles, adrFiles, schemaModels, schemaConventions, ddlFiles };
 }
 
 const HASH_COMMENT_EXTS = new Set([

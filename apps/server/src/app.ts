@@ -5,7 +5,8 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  applySpecPatch, computePreflight, parseDetailFile, parseSpecFile, parseYaml, renderMarkdown, serializeSpec, splitFrontmatter,
+  applySpecPatch, computePreflight, computeSchemaModelHash, parseDetailFile, parseSpecFile, parseYaml,
+  renderMarkdown, schemaExportContent, schemaRelations, serializeSpec, splitFrontmatter,
   type LintIssue, type ParsedSpec, type SpecPatch,
 } from '@steamer/core';
 import {
@@ -15,6 +16,7 @@ import {
   readLintCounts, readLintIssues, readManifestFromDb, readProjectConfig, readSpecsFromDb,
   openReadonlyDb, refresh, SANDBOX_SLOTS, startIntent, subscribe, writeProjectConfig, countRunningTasks,
   readRelationsLayout, writeRelationsLayout, clearRelationsLayout,
+  readSchemaLayout, writeSchemaLayout, clearSchemaLayout, verifyPostgresDdl, buildSchemaMigrationDraft,
   type Intent, type ContextTarget,
 } from '@steamer/node';
 import { getRoot, getWorkspaceInfo, initWorkspace, openWorkspace } from './state.js';
@@ -360,6 +362,119 @@ app.delete('/api/layout/relations', c => {
   return c.json({ ok: true });
 });
 
+/* ============ schema：逻辑数据模型 / ER 图 / DDL 校验（P2） ============ */
+function schemaPayload() {
+  const root = getRoot();
+  const loaded = buildLintContext(root);
+  const models = loaded.ctx.schemaModels ?? [];
+  const conventions = loaded.ctx.schemaConventions;
+  const ddlFiles = loaded.ctx.ddlFiles ?? [];
+  const issues = readLintFromDb().filter(i => i.ruleId.startsWith('R-SCHEMA-') || i.ruleId.startsWith('R-DDL-'));
+  const modelHash = computeSchemaModelHash(models, conventions);
+  const contexts = [...new Set(models.map(m => m.context ?? '').filter(Boolean))].sort();
+  return {
+    models: models.map(m => ({
+      name: m.name, table: m.table, schema: m.schema, mapsTo: m.mapsTo, context: m.context,
+      kind: m.kind, path: m.path, columns: m.columns, indexes: m.indexes,
+    })),
+    conventions: conventions ? {
+      path: conventions.path, naming: conventions.naming, primaryKey: conventions.primaryKey,
+      physicalFkAcrossModules: conventions.physicalFkAcrossModules, enumStrategy: conventions.enumStrategy,
+      dialects: conventions.dialects,
+    } : null,
+    modelHash,
+    relations: schemaRelations(models),
+    contexts,
+    ddl: {
+      files: ddlFiles.map(f => ({
+        path: f.path, dialect: f.dialect, modelHash: f.modelHash,
+        tableCount: f.tables.length, indexCount: f.indexes.length,
+        stale: !!f.modelHash && f.modelHash !== modelHash,
+      })),
+      stale: ddlFiles.some(f => !!f.modelHash && f.modelHash !== modelHash),
+      exists: ddlFiles.length > 0,
+    },
+    issues,
+    lint: {
+      schema: issues.filter(i => i.ruleId.startsWith('R-SCHEMA-')).length,
+      ddl: issues.filter(i => i.ruleId.startsWith('R-DDL-')).length,
+      errors: issues.filter(i => i.level === 'error').length,
+      warns: issues.filter(i => i.level === 'warn').length,
+    },
+  };
+}
+
+app.get('/api/schema', c => c.json(schemaPayload()));
+
+app.get('/api/schema/model/:name', c => {
+  const name = c.req.param('name');
+  const loaded = buildLintContext(getRoot());
+  const models = loaded.ctx.schemaModels ?? [];
+  const model = models.find(m => m.name === name) ?? models.find(m => m.name.toLowerCase() === name.toLowerCase());
+  if (!model) return c.json({ error: `逻辑模型不存在: ${name}` }, 404);
+  const conventions = loaded.ctx.schemaConventions;
+  const modelHash = computeSchemaModelHash(models, conventions);
+  const issues = readLintFromDb().filter(i => i.ruleId.startsWith('R-DDL-') || i.ruleId.startsWith('R-SCHEMA-'));
+  const ddlFiles = (loaded.ctx.ddlFiles ?? []).map(f => ({
+    path: f.path, dialect: f.dialect, modelHash: f.modelHash, stale: !!f.modelHash && f.modelHash !== modelHash,
+  }));
+  return c.json({
+    model,
+    conventions: conventions?.dialects ?? {},
+    modelHash,
+    relations: schemaRelations(models).filter(r => r.from === model.name || r.to === model.name),
+    ddl: {
+      files: ddlFiles,
+      tables: (loaded.ctx.ddlFiles ?? []).flatMap(f => f.tables).filter(t => t.name === model.table),
+      exists: ddlFiles.length > 0,
+      stale: ddlFiles.some(f => f.stale),
+    },
+    issues,
+  });
+});
+
+app.get('/api/schema/export', c => {
+  const format = (c.req.query('format') ?? 'mermaid').toLowerCase();
+  if (format !== 'mermaid' && format !== 'dbml') {
+    return c.json({ error: `未知导出格式: ${format}（可用: mermaid / dbml）` }, 400);
+  }
+  const loaded = buildLintContext(getRoot());
+  const out = schemaExportContent(format, loaded.ctx.schemaModels ?? [], loaded.ctx.schemaConventions);
+  return c.json(out);
+});
+
+app.get('/api/schema/diff', c => c.json(buildSchemaMigrationDraft(getRoot())));
+
+app.post('/api/schema/ddl/validate', async c => {
+  const loaded = buildLintContext(getRoot());
+  const issues = readLintFromDb().filter(i => i.ruleId.startsWith('R-DDL-'));
+  const files = (loaded.scanResult.ddlFiles ?? []).map(f => f.path);
+  const postgresConfigured = !!process.env.STEAMER_PG_URL;
+  const postgres = postgresConfigured && files.length ? await verifyPostgresDdl(getRoot(), files) : null;
+  return c.json({
+    ok: issues.filter(i => i.level === 'error').length === 0,
+    issues,
+    ddlFiles: files,
+    postgresConfigured,
+    postgres,
+  });
+});
+
+/* ============ schema layout（ER 图布局，独立于逻辑模型） ============ */
+app.get('/api/layout/schema', c => c.json(readSchemaLayout(getRoot())));
+
+app.put('/api/layout/schema', async c => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return c.json({ error: '布局数据格式非法' }, 400);
+  const layout = writeSchemaLayout(getRoot(), { nodes: body.nodes, edges: body.edges });
+  return c.json({ ok: true, layout });
+});
+
+app.delete('/api/layout/schema', c => {
+  clearSchemaLayout(getRoot());
+  return c.json({ ok: true });
+});
+
 /* ============ spec / detail ============ */
 app.get('/api/spec/:name', c => {
   const name = c.req.param('name');
@@ -657,6 +772,9 @@ function validateIntentTarget(intent: Intent, target: ContextTarget): string | u
   const entityRequired: Intent[] = ['replay-entity', 'gen-impl', 'gen-pseudo', 'revise-detail'];
   if (entityRequired.includes(intent) && !(target.entity ?? '').trim()) return `${intent} 需要 entity`;
   if (intent === 'revise-detail' && !(target.detail ?? '').trim()) return 'revise-detail 需要 detail';
+  if (intent === 'gen-ddl' && target.dialect && target.dialect.toLowerCase() !== 'postgresql') {
+    return `gen-ddl 仅支持 postgresql 方言: ${target.dialect}`;
+  }
   return undefined;
 }
 
@@ -667,7 +785,7 @@ app.post('/api/intent/:intent', async c => {
   const body = await c.req.json().catch(() => ({}));
   const target: ContextTarget = {
     entity: body.entity, stack: body.stack, detail: body.detail, path: body.path,
-    effectWish: body.effectWish,
+    effectWish: body.effectWish, dialect: body.dialect,
   };
   const argError = validateIntentTarget(intent, target);
   if (argError) return c.json({ error: argError }, 400);

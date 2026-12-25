@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { resolve, relative } from 'node:path';
 import {
-  hashContent, parseDetailFile, parseSpecFile, runLint, type LintContext, type LintIssue,
-  type Manifest, type ParsedDetail, type ParsedSpec, type PreflightResult, computePreflight,
+  hashContent, parseDetailFile, parsePostgresDdl, parseSchemaConventions, parseSchemaModel, parseSpecFile, runLint,
+  type LintContext, type LintIssue, type Manifest, type ParsedDetail, type ParsedSpec,
+  type PreflightResult, computePreflight,
 } from '@steamer/core';
 import { openDb, openReadonlyDb, readManifestFromDb, getIndexVersion, getMeta } from './sqlite.js';
 import { scan, type ScanResult } from './scan.js';
@@ -60,11 +61,19 @@ export function buildLintContext(root: string, manifestOverride?: Manifest, scan
   const scanResult = scanOverride ?? scan(root);
   const specs = scanResult.specs.map(parseSpecFile).sort((a, b) => a.name.localeCompare(b.name));
   const details = scanResult.details.map(parseDetailFile).sort((a, b) => a.name.localeCompare(b.name));
+  const schemaModels = (scanResult.schemaModels ?? []).map(parseSchemaModel)
+    .sort((a, b) => a.path.localeCompare(b.path) || a.name.localeCompare(b.name));
+  const schemaConventions = scanResult.schemaConventions ? parseSchemaConventions(scanResult.schemaConventions) : undefined;
+  const ddlFiles = (scanResult.ddlFiles ?? []).map(parsePostgresDdl)
+    .sort((a, b) => a.path.localeCompare(b.path));
   const manifest = manifestOverride ?? loadManifest(root) ?? emptyManifest();
   const ctx: LintContext = {
     manifest,
     specs,
     details,
+    schemaModels,
+    schemaConventions,
+    ddlFiles,
     repoRoot: root,
     readFile: (p: string) => readFileSync(safeResolve(root, p), 'utf8'),
     fileExists: (p: string) => {

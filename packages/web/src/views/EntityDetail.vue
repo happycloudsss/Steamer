@@ -13,6 +13,7 @@ import EmptyState from '@/components/EmptyState.vue';
 import SpecTab from './entity/SpecTab.vue';
 import PseudoTab from './entity/PseudoTab.vue';
 import UiTab from './entity/UiTab.vue';
+import StorageTab from './entity/StorageTab.vue';
 import { message } from '@/ui';
 
 const route = useRoute();
@@ -28,6 +29,7 @@ const TABS = [
   { key: 'pseudo', label: '伪代码' },
   { key: 'impl', label: '实现' },
   { key: 'ui', label: '界面设计' },
+  { key: 'storage', label: '存储模型' },
 ];
 
 const preview = ref<any | null>(null);
@@ -145,7 +147,7 @@ onMounted(() => { load(); loadDetailIndex(); });
     <div class="page-head">
       <button class="back-btn" @click="router.push('/entities')">← 实体</button>
       <h1>{{ entityName }}</h1>
-      <p v-if="data">概览 + 六标签页：规格 / 状态机 / 设计细节 / 伪代码 / 实现 / 界面设计</p>
+      <p v-if="data">概览 + 标签页：规格 / 状态机 / 设计细节 / 伪代码 / 实现 / 界面设计 / 存储模型</p>
       <div class="spacer"></div>
       <template v-if="data">
         <IntentButton
@@ -362,6 +364,10 @@ onMounted(() => { load(); loadDetailIndex(); });
 
       <div v-else-if="activeTab === 'ui'">
         <UiTab :entity="data.name" :details="data.details" />
+      </div>
+
+      <div v-else-if="activeTab === 'storage'">
+        <StorageTab :entity="data.name" />
       </div>
     </template>
     <div v-else class="empty-note">加载中…</div>

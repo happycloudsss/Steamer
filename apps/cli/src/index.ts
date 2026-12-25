@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  defaultConfig, ensureDefaultAdapters, isIntent, lintRoot, listSessions, loadManifest, refresh, runIntent,
+  buildSchemaMigrationDraft, defaultConfig, ensureDefaultAdapters, isIntent, lintRoot, listSessions,
+  loadManifest, refresh, runIntent,
 } from '@steamer/node';
 
 ensureDefaultAdapters();
@@ -13,6 +14,7 @@ const USAGE = `用法:
   steamer manifest refresh [--project <dir>]
   steamer lint [--project <dir>]
   steamer intent <intent> --entity Lot --stack python [--detail <name>] [--path <name>] [--wish <text>] [--adapter mock] [--resume <id>] [--project <dir>]
+  steamer schema diff [--out <file>] [--project <dir>]
   steamer session list [--projectId <id>] [--project <dir>]
 选项:
   -h, --help       显示帮助
@@ -188,6 +190,28 @@ async function main(): Promise<number> {
     const list = listSessions(project, opt('projectId') ?? 'default');
     if (!list.length) console.log('（暂无会话）');
     for (const s of list) console.log(`${s.id}  ${s.intent.padEnd(16)} ${s.entity_name ?? '-'}  ${s.status}  ${s.created_at}`);
+    return 0;
+  }
+
+  if (cmd === 'schema') {
+    if (sub !== 'diff') {
+      console.error(`schema 需要子命令 diff\n${USAGE}`);
+      return 2;
+    }
+    const draft = buildSchemaMigrationDraft(project);
+    const out = opt('out');
+    if (out) {
+      const target = resolve(project, out);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, draft.sql, 'utf8');
+      console.log(`已写入 ${target}`);
+    } else {
+      console.log(draft.sql);
+    }
+    if (draft.manualNotes.length) {
+      console.log('人工确认项:');
+      for (const note of draft.manualNotes) console.log(`  - ${note}`);
+    }
     return 0;
   }
 

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import {
-  parseSpecFile, type DetailRecord, type Manifest, type ParsedSpec, type LintIssue,
+  computeSchemaModelHash, parseSpecFile, type DetailRecord, type Manifest, type ParsedSpec, type LintIssue,
 } from '@steamer/core';
 import { STABLE_SYSTEM_HEAD } from './cacheHead.js';
 import {
@@ -23,6 +23,7 @@ export function constraintsFor(intent: Intent, t: ContextTarget): string {
     'lint-semantic': `只输出 suggestion（含 confidence），不落盘`,
     'lint-fix': `只修复 lint 报错片段，不动其余语义`,
     'gen-preview': `仅生成一次性前端预览草稿到 .steamer/sandbox/${t.path ?? 'preview'}/；只画效果、不做业务判定；不改 specs/ details/ architecture/ adr/ src/；不写 index.db`,
+    'gen-ddl': `仅生成/更新 ${t.dialect ?? 'postgresql'} 物理 DDL 到 db/ddl/postgresql/*.sql；不改 schema/ specs/ architecture/ src/；文件头必须写 -- @dialect postgresql 与 -- @modelHash <modelHash>；严格遵循 schema/conventions.md 的命名与类型映射；物理引用生成 FOREIGN KEY，跨模块 logical 引用不得生成外键；枚举按 CHECK 约束（或约定枚举类型）实现；不生成 SQLite/MySQL DDL`,
   };
   return table[intent] ?? '只按约束执行';
 }
@@ -38,6 +39,7 @@ export function outputFor(intent: Intent, t: ContextTarget): string[] {
     'lint-semantic': [],
     'lint-fix': [],
     'gen-preview': [`.steamer/sandbox/${t.path ?? 'preview'}/`],
+    'gen-ddl': ['db/ddl/postgresql/'],
   };
   return table[intent] ?? [];
 }
@@ -54,6 +56,12 @@ export function validatePacket(p: ContextPacket): { ok: boolean; errors: string[
   if (!p.constraints) errors.push('constraints 必填');
   if (!Array.isArray(p.outputExpected)) errors.push('outputExpected 必须是数组');
   if (p.intent === 'gen-preview' && !p.outputExpected.length) errors.push('gen-preview outputExpected 非空');
+  if (p.intent === 'gen-ddl') {
+    if (!p.context.schema?.models.length) errors.push('gen-ddl 需要至少一个 schema/*.model.md');
+    if (p.target.dialect && p.target.dialect !== 'postgresql') errors.push(`gen-ddl 仅支持 postgresql 方言: ${p.target.dialect}`);
+    if (!p.context.schema?.modelHash) errors.push('gen-ddl 缺少 modelHash');
+    if (!p.outputExpected.length) errors.push('gen-ddl outputExpected 非空');
+  }
   if (!p.budget || !Array.isArray(p.budget.filesIncluded)) errors.push('budget 必填');
   if (['replay-entity', 'gen-impl'].includes(p.intent) && !p.target.entity) errors.push(`${p.intent} 需要 target.entity`);
   if (p.intent === 'revise-detail' && !p.target.detail && !p.target.entity) errors.push('revise-detail 需要 target.detail');
@@ -114,6 +122,7 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
   const canonicalDetail = detailRecord?.name ?? target.detail;
   const effectiveTarget: ContextTarget = { ...target, entity };
   if (canonicalDetail !== undefined) effectiveTarget.detail = canonicalDetail;
+  if (intent === 'gen-ddl') effectiveTarget.dialect = (target.dialect ?? 'postgresql').toLowerCase();
 
   const level = detailLevelFor(intent);
   const read = (p: string) => readFileSync(safeResolve(root, p), 'utf8');
@@ -146,8 +155,8 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
     }
   }
 
-  let details = selectDetails(root, manifest, entity, { level, intent, read });
-  if (detailRecord) {
+  let details = intent === 'gen-ddl' ? [] : selectDetails(root, manifest, entity, { level, intent, read });
+  if (detailRecord && intent !== 'gen-ddl') {
     const exists = details.some(x => x.name === detailRecord.name);
     let content = '';
     try { content = read(detailRecord.path); } catch { content = detailRecord.layers?.semantic ?? detailRecord.summary ?? ''; }
@@ -158,6 +167,15 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
     };
     details = exists ? details.map(x => (x.name === detailRecord.name ? slice : x)) : [...details, slice];
   }
+
+  // gen-ddl：注入逻辑数据模型 + 约定 + 既有 PostgreSQL DDL（模型指纹用于文件头 @modelHash）
+  const schemaLoaded = intent === 'gen-ddl' ? buildLintContext(root, manifest) : null;
+  const schemaModels = schemaLoaded?.ctx.schemaModels ?? [];
+  const schemaConventions = schemaLoaded?.ctx.schemaConventions;
+  const schemaModelHash = intent === 'gen-ddl' ? computeSchemaModelHash(schemaModels, schemaConventions) : undefined;
+  const existingDdl = intent === 'gen-ddl'
+    ? (schemaLoaded?.scanResult.ddlFiles ?? []).filter(f => f.path.replace(/\\/g, '/').startsWith('db/ddl/postgresql/'))
+    : [];
 
   let issues: LintIssue[] = [];
   try {
@@ -194,9 +212,17 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
     } catch { /* ignore */ }
   }
 
-  const contracts = (intent === 'gen-impl' || intent === 'replay-entity') && specParsed
-    ? `TransitionExecutor 契约摘要：\n` + specParsed.transitions.map(t => `${t.action}: ${t.from} -> ${t.to}${t.guard ? ` [guard: ${t.guard}]` : ''}${t.raises?.length ? ` [raises: ${t.raises.join(',')}]` : ''}`).join('\n')
+  const schemaContract = intent === 'gen-ddl' && schemaModelHash
+    ? [
+      'PostgreSQL DDL 产物契约：',
+      '- 输出: db/ddl/postgresql/*.sql（仅 PostgreSQL，不生成 SQLite/MySQL DDL）',
+      `- 文件头必须包含: -- @dialect postgresql 与 -- @modelHash ${schemaModelHash}`,
+      '- 表/列/主键/物理外键/索引必须与 schema/*.model.md 完整对应；跨模块 logical 引用不得生成 FOREIGN KEY；枚举用 CHECK 约束或约定枚举类型',
+    ].join('\n')
     : undefined;
+  const contracts = schemaContract ?? ((intent === 'gen-impl' || intent === 'replay-entity') && specParsed
+    ? `TransitionExecutor 契约摘要：\n` + specParsed.transitions.map(t => `${t.action}: ${t.from} -> ${t.to}${t.guard ? ` [guard: ${t.guard}]` : ''}${t.raises?.length ? ` [raises: ${t.raises.join(',')}]` : ''}`).join('\n')
+    : undefined);
 
   const config = readProjectConfig(root);
   const stackProfile = JSON.stringify({
@@ -206,7 +232,7 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
     targetStack: target.stack,
   });
 
-  const annotations = intent === 'gen-preview'
+  const annotations = intent === 'gen-preview' || intent === 'gen-ddl'
     ? []
     : loadAnnotations(root)
       .filter(a => matchAnnTarget(a, { entity, intent }))
@@ -222,6 +248,9 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
   for (const d of details) pushExisting(d.path);
   if (pseudoPathIncluded) pushExisting(pseudoPathIncluded);
   for (const a of adrFiles) pushExisting(a.path);
+  for (const m of schemaModels) pushExisting(m.path);
+  pushExisting(schemaConventions?.path);
+  for (const f of existingDdl) pushExisting(f.path);
   for (const a of annotations) {
     if (/[\\/]/.test(a.target) || /\.(md|json|jsonl|txt|ya?ml)$/i.test(a.target)) pushExisting(a.target);
   }
@@ -236,6 +265,9 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
     ...adrFiles.map(a => a.content),
     ...(architecture ? [JSON.stringify(architecture)] : []),
     ...(annotations.map(a => a.text)),
+    ...schemaModels.map(m => m.raw),
+    ...(schemaConventions ? [schemaConventions.raw] : []),
+    ...existingDdl.map(f => f.content),
   ];
   const estimatedTokens = estimateTokens(contentParts);
 
@@ -248,13 +280,24 @@ export async function buildPacket(root: string, intent: Intent, target: ContextT
       specPath: specEntry?.spec.path,
       ...(pseudoText ? { pseudo: pseudoText, pseudoPath: pseudoPathIncluded } : {}),
       details,
-      preflight: intent === 'gen-preview' ? undefined : { backendGaps, frontendGaps, archGaps, tensions },
+      preflight: intent === 'gen-preview' || intent === 'gen-ddl' ? undefined : { backendGaps, frontendGaps, archGaps, tensions },
       contracts,
       stackProfile,
       architecture,
       ...(adrFiles.length ? { adr: adrFiles } : {}),
       annotations,
       ...(target.effectWish ? { effectWish: target.effectWish } : {}),
+      ...(intent === 'gen-ddl' && schemaModelHash ? {
+        schema: {
+          dialect: effectiveTarget.dialect ?? 'postgresql',
+          modelHash: schemaModelHash,
+          ...(schemaConventions ? { conventionsPath: schemaConventions.path, conventions: schemaConventions.raw } : {}),
+          models: schemaModels.map(m => ({
+            name: m.name, table: m.table, schema: m.schema, path: m.path, content: m.raw,
+          })),
+        },
+      } : {}),
+      ...(existingDdl.length ? { existingDdl: existingDdl.map(f => ({ path: f.path, content: f.content })) } : {}),
     },
     constraints: constraintsFor(intent, effectiveTarget),
     outputExpected: outputFor(intent, effectiveTarget),

@@ -73,6 +73,9 @@ export async function refresh(root: string, opts: { silent?: boolean } = {}): Pr
       impls: facts.impls,
       archFiles: facts.archFiles,
       adrFiles: facts.adrFiles,
+      schemaModels: facts.schemaModels,
+      schemaConventions: facts.schemaConventions,
+      ddlFiles: facts.ddlFiles,
       now: () => new Date().toISOString(),
     });
     const manifest = rebuilt.manifest;
@@ -85,6 +88,8 @@ export async function refresh(root: string, opts: { silent?: boolean } = {}): Pr
       const loaded = buildLintContext(root, dbBack, {
         specs: facts.specs, details: facts.details, pseudos: facts.pseudos,
         impls: facts.impls, archFiles: facts.archFiles, adrFiles: facts.adrFiles,
+        schemaModels: facts.schemaModels, schemaConventions: facts.schemaConventions,
+        ddlFiles: facts.ddlFiles,
       });
       const issues = await runLint(loaded.ctx);
       const counts = lintCounts(issues);

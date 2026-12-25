@@ -10,5 +10,7 @@ export * from './refreshRunner.js';
 export * from './projectConfig.js';
 export * from './layoutStore.js';
 export * from './sandbox.js';
+export * from './ddlVerify.js';
+export * from './schemaDiff.js';
 export * from './agent/index.js';
 export { runLint, computePreflight } from '@steamer/core';

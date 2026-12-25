@@ -3,6 +3,13 @@ import { DETERMINISTIC_RULES, RUNTIME_KINDS } from './rules.js';
 import { runSemanticLint } from './semantic.js';
 
 export { DETERMINISTIC_RULES, RUNTIME_KINDS, extractCrossAggregateRefs, R_DUP_02, R_LINK_02, R_PARSE_01 } from './rules.js';
+export {
+  SCHEMA_RULES, R_SCHEMA_01, R_SCHEMA_02, R_SCHEMA_03, R_SCHEMA_04, R_SCHEMA_05, R_SCHEMA_06,
+} from './schema-rules.js';
+export {
+  DDL_RULES, R_DDL_01, R_DDL_02, R_DDL_03, R_DDL_04, R_DDL_05,
+  expectedPhysicalType, normalizeSqlExpr,
+} from './ddl-rules.js';
 export { runSemanticLint } from './semantic.js';
 
 export const RULES = DETERMINISTIC_RULES;

@@ -37,6 +37,13 @@ export class MockAdapter implements AgentCliAdapter {
     if (p.context.preflight) {
       log(`[mock] 预检缺口 后端=${p.context.preflight.backendGaps.length} 前端=${p.context.preflight.frontendGaps.length} 架构=${p.context.preflight.archGaps?.length ?? 0}`);
     }
+    if (p.context.schema) {
+      log(`[mock] 逻辑数据模型 ${p.context.schema.models.length} 个，方言=${p.context.schema.dialect}，modelHash=${p.context.schema.modelHash}`);
+    }
+    if (p.context.ddlIssues?.length) {
+      log(`[mock] 收到 ${p.context.ddlIssues.length} 条 DDL 校验问题，将按 R-DDL 规则修复（演示模式仅记录）`);
+      for (const i of p.context.ddlIssues) log(`[mock]   - ${i.ruleId} ${i.target}: ${i.message}`);
+    }
     if (!(await sleep(this.delayMs, opts.signal))) return cancelled();
     log(`[mock] 正在按约束执行（${p.constraints.slice(0, 60)}…）`);
     if (!(await sleep(this.delayMs, opts.signal))) return cancelled();

@@ -10,7 +10,8 @@ import {
 import {
   refresh, loadManifest, loadIndexMeta, buildLintContext,
   proposeDiff, commitDiff, computeCascadeImpact,
-  buildPacket, runIntent, shouldResume, listTasks, getTask, openSessionsDb,
+  buildPacket, validatePacket, runIntent, shouldResume, listTasks, getTask, openSessionsDb,
+  verifyPostgresDdl, registerAdapter, buildSchemaMigrationDraft,
   listDrafts, deleteDraft, draftFile, withRefreshLock, withWriteLock,
   loadAnnotations, addAnnotation, subscribe, STABLE_SYSTEM_HEAD, openDb, readSpecHashAtGen,
   openReadonlyDb, readLintIssues, readSpecsFromDb,
@@ -123,6 +124,10 @@ describe('refresh 引擎（SQLite + 分片原子导出）', () => {
     expect(issues.some(i => i.ruleId === 'R-COV-02' && i.target === 'QualityCheck')).toBe(false);
     expect(issues.some(i => i.ruleId === 'R-SYNC-01' && i.entity === 'WorkOrder')).toBe(true);
     expect(issues.some(i => i.ruleId === 'R-ARCH-01')).toBe(false);
+    expect(issues.some(i => i.ruleId.startsWith('R-SCHEMA-'))).toBe(false);
+    const loaded = buildLintContext(tmpRoot);
+    expect(loaded.ctx.schemaModels?.map(m => m.name)).toEqual(['Equipment', 'Lot', 'OutboxEvent', 'QualityCheck', 'WorkOrder']);
+    expect(loaded.ctx.schemaConventions?.dialects.postgresql.types.json).toBe('jsonb');
   });
 
   test('refresh 不冲掉人工备注（JSONL 追加式）', async () => {
@@ -723,5 +728,148 @@ describe('SQLite 只读约束（代码层）', () => {
       expect(tables).toContain(t);
     }
     db.close();
+  });
+});
+
+describe('P1：gen-ddl 意图（仅 PostgreSQL）与逻辑模型↔DDL 一致性', () => {
+  test('refresh 扫描 db/ddl/postgresql/*.sql 并解析进 LintContext；示例项目 R-DDL 零问题', async () => {
+    const loaded = buildLintContext(tmpRoot);
+    expect(loaded.ctx.ddlFiles?.map(f => f.path)).toEqual([
+      'db/ddl/postgresql/equipment.sql',
+      'db/ddl/postgresql/infra.sql',
+      'db/ddl/postgresql/production.sql',
+      'db/ddl/postgresql/quality.sql',
+    ]);
+    expect(loaded.ctx.ddlFiles?.every(f => f.dialect === 'postgresql')).toBe(true);
+    const issues = await runLint(loaded.ctx);
+    expect(issues.filter(i => i.ruleId.startsWith('R-DDL-'))).toEqual([]);
+  });
+
+  test('buildPacket(gen-ddl) 注入逻辑模型/约定/既有 DDL/modelHash 与产物契约；非 pg 方言被拒绝', async () => {
+    const p = await buildPacket(tmpRoot, 'gen-ddl', {});
+    expect(p.intent).toBe('gen-ddl');
+    expect(p.target.dialect).toBe('postgresql');
+    expect(p.outputExpected).toEqual(['db/ddl/postgresql/']);
+    expect(p.constraints).toContain('db/ddl/postgresql/*.sql');
+    expect(p.context.schema?.dialect).toBe('postgresql');
+    expect(p.context.schema?.models.map(m => m.name).sort()).toEqual([
+      'Equipment', 'Lot', 'OutboxEvent', 'QualityCheck', 'WorkOrder',
+    ]);
+    expect(p.context.schema?.modelHash).toMatch(/^[a-f0-9]{16}$/);
+    expect(p.context.schema?.conventions).toContain('kind: schema-conventions');
+    expect(p.context.schema?.conventionsPath).toBe('schema/conventions.md');
+    expect(p.context.existingDdl?.map(f => f.path)).toEqual([
+      'db/ddl/postgresql/equipment.sql',
+      'db/ddl/postgresql/infra.sql',
+      'db/ddl/postgresql/production.sql',
+      'db/ddl/postgresql/quality.sql',
+    ]);
+    expect(p.context.contracts).toContain('-- @dialect postgresql');
+    expect(p.context.contracts).toContain(`-- @modelHash ${p.context.schema?.modelHash}`);
+    expect(p.context.details).toEqual([]);
+    expect(p.budget.filesIncluded).toContain('schema/conventions.md');
+    expect(p.budget.filesIncluded).toContain('schema/Lot.model.md');
+    expect(p.budget.filesIncluded).toContain('db/ddl/postgresql/production.sql');
+    expect(validatePacket(p).ok).toBe(true);
+
+    const bad = await buildPacket(tmpRoot, 'gen-ddl', { dialect: 'mysql' });
+    const v = validatePacket(bad);
+    expect(v.ok).toBe(false);
+    expect(v.errors.join(';')).toContain('仅支持 postgresql 方言');
+  });
+
+  test('gen-ddl mock：只记录预期产物不写盘；触发 refresh 且 DDL 文件不被改动', async () => {
+    const ddlBefore = readFileSync(join(tmpRoot, 'db/ddl/postgresql/production.sql'), 'utf8');
+    const versionBefore = loadIndexMeta(tmpRoot).version;
+    const res = await runIntent(tmpRoot, 'mock', 'default', 'gen-ddl', {});
+    expect(res.cli.ok).toBe(true);
+    expect(res.cli.changedFiles).toEqual([]);
+    expect(res.written).not.toContain('db/ddl/postgresql/production.sql');
+    expect(readFileSync(join(tmpRoot, 'db/ddl/postgresql/production.sql'), 'utf8')).toBe(ddlBefore);
+    expect(res.cli.stdout).toContain('逻辑数据模型 5 个');
+    expect(res.packet.context.schema?.modelHash).toBeTruthy();
+    expect(loadIndexMeta(tmpRoot).version).toBe(versionBefore + 1);
+    const task = getTask(tmpRoot, res.taskId)!;
+    expect(task.status).toBe('done');
+    expect(task.intent).toBe('gen-ddl');
+    expect(task.logs?.some(l => l.includes('预期产物'))).toBe(true);
+  });
+
+  test('逻辑模型变更后 refresh：R-DDL-02 报告 @modelHash 过期', async () => {
+    const modelPath = join(tmpRoot, 'schema/Lot.model.md');
+    const original = readFileSync(modelPath, 'utf8');
+    try {
+      writeFileSync(modelPath, original + '\n<!-- drift -->\n', 'utf8');
+      await refresh(tmpRoot, { silent: true });
+      const issues = await runLint(buildLintContext(tmpRoot).ctx);
+      const stale = issues.filter(i => i.ruleId === 'R-DDL-02');
+      expect(stale.length).toBe(4);
+      expect(stale.every(i => i.level === 'warn' && i.message.includes('逻辑模型已变更'))).toBe(true);
+    } finally {
+      writeFileSync(modelPath, original, 'utf8');
+      await refresh(tmpRoot, { silent: true });
+    }
+    const after = await runLint(buildLintContext(tmpRoot).ctx);
+    expect(after.filter(i => i.ruleId.startsWith('R-DDL-'))).toEqual([]);
+  });
+
+  test('真实 PostgreSQL 验证默认跳过（未配置 STEAMER_PG_URL）', async () => {
+    const old = process.env.STEAMER_PG_URL;
+    delete process.env.STEAMER_PG_URL;
+    try {
+      const r = await verifyPostgresDdl(tmpRoot, ['db/ddl/postgresql/equipment.sql']);
+      expect(r.skipped).toBe(true);
+      expect(r.reason).toContain('STEAMER_PG_URL');
+    } finally {
+      if (old !== undefined) process.env.STEAMER_PG_URL = old;
+    }
+  });
+
+  test('P3 schema diff 节点助手：示例项目无增量变更', () => {
+    const draft = buildSchemaMigrationDraft(tmpRoot);
+    expect(draft.dialect).toBe('postgresql');
+    expect(draft.hasChanges).toBe(false);
+    expect(draft.manualNotes).toEqual([]);
+  });
+
+  test('P3 gen-ddl 校验修复回路：首轮引入 R-DDL error，次轮注入 ddlIssues 后修复通过', async () => {
+    const fixRoot = resolve(__dirname, `../.tmp/test-ddl-fix-${Date.now()}`);
+    mkdirSync(resolve(__dirname, '../.tmp'), { recursive: true });
+    copyProject(fixRoot);
+    await refresh(fixRoot, { silent: true });
+    const prodPath = join(fixRoot, 'db/ddl/postgresql/production.sql');
+    const good = readFileSync(prodPath, 'utf8');
+    const adapterName = `ddl-fixer-${Date.now()}`;
+    const calls: ContextPacket[] = [];
+    registerAdapter({
+      name: adapterName,
+      async invoke(p: ContextPacket) {
+        calls.push(p);
+        if (calls.length === 1) {
+          // 故意移除索引，制造 R-DDL-05 error
+          writeFileSync(prodPath, good.replace('CREATE INDEX ix_lot_status ON production.lot (status);\n', ''), 'utf8');
+          return { ok: true, exitCode: 0, stdout: 'round1', stderr: '', changedFiles: ['db/ddl/postgresql/production.sql'], durationMs: 1 };
+        }
+        writeFileSync(prodPath, good, 'utf8');
+        return { ok: true, exitCode: 0, stdout: 'round2', stderr: '', changedFiles: ['db/ddl/postgresql/production.sql'], durationMs: 1 };
+      },
+    });
+    try {
+      const res = await runIntent(fixRoot, adapterName, 'default', 'gen-ddl', {});
+      expect(calls).toHaveLength(2);
+      expect(calls[1].context.ddlIssues?.some(i => i.ruleId === 'R-DDL-05')).toBe(true);
+      expect(calls[1].context.schema?.models.length).toBe(5);
+      expect(res.cli.ok).toBe(true);
+      expect(res.written).toContain('db/ddl/postgresql/production.sql');
+      const task = getTask(fixRoot, res.taskId)!;
+      expect(task.logs?.some(l => l.includes('DDL 校验：1 个 error'))).toBe(true);
+      expect(task.logs?.some(l => l.includes('发起 DDL 修复（第 1/1 轮）'))).toBe(true);
+      expect(task.logs?.some(l => l.includes('DDL 校验通过：R-DDL-* 零 error'))).toBe(true);
+      expect(task.status).toBe('done');
+      const issues = await runLint(buildLintContext(fixRoot).ctx);
+      expect(issues.filter(i => i.ruleId.startsWith('R-DDL-') && i.level === 'error')).toEqual([]);
+    } finally {
+      rmSync(fixRoot, { recursive: true, force: true });
+    }
   });
 });

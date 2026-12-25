@@ -192,10 +192,120 @@ export interface ParsedDetail {
   raw: string;
 }
 
+/* ===== 逻辑数据模型（schema/*.model.md） ===== */
+export interface SchemaColumnRef {
+  model: string;
+  column: string;
+  raw: string;
+}
+
+export interface ParsedSchemaColumn {
+  name: string;
+  type: string;
+  baseType: string;
+  typeArgs: string[];
+  enumValues?: string[];
+  nullable: boolean;
+  keyTokens: string[];
+  primaryKey: boolean;
+  foreignKey: boolean;
+  defaultValue?: string;
+  ref?: SchemaColumnRef;
+  refKind?: string;
+  onDelete?: string;
+  check?: string;
+  comment?: string;
+}
+
+export interface ParsedSchemaIndex {
+  name: string;
+  columns: string[];
+  unique: boolean;
+  where?: string;
+}
+
+export interface ParsedSchemaModel {
+  name: string;
+  table: string;
+  schema?: string;
+  mapsTo?: string;
+  context?: string;
+  kind: string;
+  columns: ParsedSchemaColumn[];
+  indexes: ParsedSchemaIndex[];
+  path: string;
+  raw: string;
+}
+
+export interface SchemaDialectProfile {
+  version?: string;
+  defaultSchema?: string;
+  types: Record<string, string>;
+}
+
+export interface ParsedSchemaConventions {
+  kind?: string;
+  naming?: string;
+  primaryKey?: string;
+  physicalFkAcrossModules?: string;
+  enumStrategy?: string;
+  dialects: Record<string, SchemaDialectProfile>;
+  path: string;
+  raw: string;
+}
+
+/* ===== 物理 DDL（db/ddl/postgresql/*.sql） ===== */
+export interface ParsedDdlColumn {
+  name: string;
+  type: string;
+  notNull: boolean;
+  defaultValue?: string;
+  primaryKey: boolean;
+}
+
+export interface ParsedDdlForeignKey {
+  columns: string[];
+  refSchema?: string;
+  refTable: string;
+  refColumns: string[];
+  onDelete?: string;
+}
+
+export interface ParsedDdlTable {
+  schema?: string;
+  name: string;
+  columns: ParsedDdlColumn[];
+  primaryKey: string[];
+  foreignKeys: ParsedDdlForeignKey[];
+  checks: string[];
+  uniqueConstraints: { name?: string; columns: string[] }[];
+}
+
+export interface ParsedDdlIndex {
+  name: string;
+  schema?: string;
+  table: string;
+  columns: string[];
+  unique: boolean;
+  where?: string;
+}
+
+export interface ParsedDdlFile {
+  path: string;
+  dialect?: string;
+  modelHash?: string;
+  tables: ParsedDdlTable[];
+  indexes: ParsedDdlIndex[];
+  raw: string;
+}
+
 export interface LintContext {
   manifest: Manifest;
   specs: ParsedSpec[];
   details: ParsedDetail[];
+  schemaModels?: ParsedSchemaModel[];
+  schemaConventions?: ParsedSchemaConventions;
+  ddlFiles?: ParsedDdlFile[];
   repoRoot: string;
   readFile(p: string): string;
   fileExists(p: string): boolean;

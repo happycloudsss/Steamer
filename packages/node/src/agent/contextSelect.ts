@@ -2,7 +2,7 @@ import type { ArchRecord, DetailRecord, Manifest, ParsedSpec } from '@steamer/co
 import type { DetailSlice, Intent } from './types.js';
 
 export function detailLevelFor(intent: Intent): 'full' | 'summary' {
-  if (intent === 'replay-entity' || intent === 'gen-impl' || intent === 'revise-detail' || intent === 'gen-pseudo' || intent === 'resolve-tension') return 'full';
+  if (intent === 'replay-entity' || intent === 'gen-impl' || intent === 'revise-detail' || intent === 'gen-pseudo' || intent === 'resolve-tension' || intent === 'gen-ddl') return 'full';
   return 'summary';
 }
 

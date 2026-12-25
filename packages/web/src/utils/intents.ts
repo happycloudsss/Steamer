@@ -6,6 +6,7 @@ export const WRITE_INTENTS = [
   'revise-detail',
   'lint-fix',
   'gen-pseudo',
+  'gen-ddl',
 ] as const;
 
 export function isWriteIntent(intent: string): boolean {

@@ -14,6 +14,7 @@ const props = defineProps<{
   stack?: string;
   detail?: string;
   path?: string;
+  dialect?: string;
   label: string;
   type?: 'default' | 'primary' | 'info' | 'success' | 'warning' | 'error';
   size?: 'tiny' | 'small' | 'medium';
@@ -43,6 +44,7 @@ const targetSummary = computed(() => {
   if (props.stack) parts.push(`栈 ${props.stack}`);
   if (resolvedDetail.value) parts.push(`detail ${resolvedDetail.value}`);
   if (props.path) parts.push(`路径 ${props.path}`);
+  if (props.dialect) parts.push(`方言 ${props.dialect}`);
   return parts.join(' · ');
 });
 
@@ -90,7 +92,7 @@ async function submit() {
       : props.detail;
     const r = await apiPost(`/api/intent/${props.intent}`, {
       entity: props.entity, stack: props.stack, detail, path: props.path,
-      effectWish,
+      dialect: props.dialect, effectWish,
     });
     message.success(`已发起 AI 任务：${props.label}（任务 ${String(r.taskId).slice(0, 8)}）`);
     emit('started', r.taskId);

@@ -1,5 +1,7 @@
 import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { runLint } from '@steamer/core';
 import { getAdapter, registerAdapter, hasAdapter } from './adapter.js';
+import { buildLintContext } from '../indexReader.js';
 
 // 保证 mock 适配器始终可用（离线演示/单测不依赖服务端初始化）
 import { MockAdapter } from './mock.js';
@@ -51,7 +53,7 @@ function buildTaskParams(target: ContextTarget, opts: StartOptions): Record<stri
       if (v !== undefined) params[k] = v;
     }
   }
-  for (const k of ['entity', 'stack', 'detail', 'path', 'effectWish'] as const) {
+  for (const k of ['entity', 'stack', 'detail', 'path', 'effectWish', 'dialect'] as const) {
     const v = target[k];
     if (v !== undefined) params[k] = v;
   }
@@ -213,6 +215,58 @@ async function executeIntent(
         return { taskId, packet, cli, written: [] };
       }
       written = await writeback(root, intent, { ...target, entity: packet.target.entity, detail: packet.target.detail }, cli, { onLog: log });
+      // P3：gen-ddl 校验修复回路（有界，默认 1 轮；可用 params.ddlFixRounds 调整，0 关闭）
+      if (intent === 'gen-ddl') {
+        const rawRounds = (opts.params as any)?.ddlFixRounds;
+        const parsedRounds = Number(rawRounds);
+        const maxRounds = rawRounds === undefined || !Number.isFinite(parsedRounds)
+          ? 1
+          : Math.max(0, Math.min(3, Math.floor(parsedRounds)));
+        let ddlErrors = await collectDdlErrors(root);
+        if (!ddlErrors.length) {
+          log('DDL 校验：R-DDL-* 零 error');
+        } else {
+          log(`DDL 校验：${ddlErrors.length} 个 error（R-DDL-*）`);
+        }
+        let round = 0;
+        while (ddlErrors.length && round < maxRounds && !controller.signal.aborted) {
+          round++;
+          log(`发起 DDL 修复（第 ${round}/${maxRounds} 轮），注入 ${ddlErrors.length} 条 R-DDL 问题`);
+          const fixPacket = await buildPacket(root, 'gen-ddl', { ...target, dialect: 'postgresql' });
+          fixPacket.context = {
+            ...fixPacket.context,
+            ddlIssues: ddlErrors.map(i => ({ ruleId: i.ruleId, level: i.level, target: i.target, message: i.message })),
+          };
+          const fixCli = await adapterImpl.invoke(fixPacket, {
+            cwd: root,
+            session: sessionHandle,
+            outputFormat: config.cli?.outputFormat,
+            timeoutMs: config.cli?.timeoutMs,
+            cli: config.cli,
+            signal: controller.signal,
+            onLog: line => log(line),
+            onChunk: () => { /* 细粒度日志由 onLog 统一入流 */ },
+          });
+          packet = fixPacket;
+          if (!fixCli.ok) {
+            log(`DDL 修复调用失败：${fixCli.stderr || fixCli.error || ''}`.trim());
+            cli = fixCli;
+            break;
+          }
+          const fixWritten = await writeback(root, intent, { ...target, entity: fixPacket.target.entity }, fixCli, { onLog: log });
+          written = [...new Set([...written, ...fixWritten])];
+          cli = {
+            ...fixCli,
+            changedFiles: [...new Set([...(cli.changedFiles ?? []), ...(fixCli.changedFiles ?? [])])],
+          };
+          ddlErrors = await collectDdlErrors(root);
+          if (ddlErrors.length) log(`DDL 修复第 ${round} 轮后仍有 ${ddlErrors.length} 个 error`);
+          else log('DDL 校验通过：R-DDL-* 零 error');
+        }
+        if (ddlErrors.length && cli.ok) {
+          log(`DDL 校验未通过（剩余 ${ddlErrors.length} 个 error），需人工处理或再次运行 gen-ddl`);
+        }
+      }
       progress(95);
       log(`回写完成：${written.join(', ') || '(无文件变更)'}`);
       updateSession(root, taskId, { status: 'done' });
@@ -231,6 +285,11 @@ async function executeIntent(
   };
   const timeoutMs = readProjectConfig(root).cli?.timeoutMs ?? 600000;
   return await (isWrite ? withWriteLock(projectWriteLockPath(root), doRun, timeoutMs) : doRun());
+}
+
+async function collectDdlErrors(root: string) {
+  const issues = await runLint(buildLintContext(root).ctx);
+  return issues.filter(i => i.ruleId.startsWith('R-DDL-') && i.level === 'error');
 }
 
 export { refresh };
